@@ -98,11 +98,17 @@
       return b.filter((x, i) => i === 0 || x > b[i - 1]);
     }
 
+    // Compact horizontal legend: one swatch per class, labelled with the class's lower bound.
+    function rampLegendHtml(title, sub, colors, t, unit = '') {
+      const starts = [0, ...t];
+      return `<div style="font-size:11px; color:#333;"><strong>${title}</strong> <span style="color:#999;">${sub}</span></div>` +
+        '<div style="display:flex; margin-top:3px;">' + colors.map((c, i) =>
+          `<div style="width:26px; text-align:left;"><div style="height:8px; background:${c}; border:0.5px solid #bbb;"></div>` +
+          `<div style="font-size:9px; color:#666; margin-top:1px;">${Math.round(starts[i])}${i === colors.length - 1 ? '+' : ''}${unit}</div></div>`).join('') + '</div>';
+    }
     function densityLegendHtml(relative, t) {
       const c = relative ? window.ageLayersConfig.relativeColors : window.ageLayersConfig.densityColors;
-      const labels = t.map((x, i) => i === 0 ? `≤ ${x}` : `${t[i - 1]}–${x}`).concat(`> ${t[t.length - 1]}`);
-      return `<strong>Population Density${relative ? ' (city-relative)' : ''}</strong><br><span style="color:#999; font-size:11px;">people per 100×100m cell${relative ? '; sextiles of this city' : '; shared scale'}</span>` +
-        labels.map((l, i) => `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[i]};border:0.5px solid #999;margin-right:5px;"></div>${l}</div>`).join('');
+      return rampLegendHtml('Population density', relative ? 'per 100 m cell, city sextiles' : 'per 100 m cell', c, t);
     }
     
     function getYouthColor(value) {
@@ -201,23 +207,9 @@
       } else if (densityOn && !youthOn && !elderlyOn) {
         html = densityLegendHtml(false, window.ageLayersConfig.densityThresholds);
       } else if (youthOn && !densityOn && !elderlyOn) {
-        html = '<strong>Youth (0–14 years; in %)</strong><br>';
-        const t = window.ageLayersConfig.youthThresholds;
-        const c = window.ageLayersConfig.youthColors;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[0]};border:0.5px solid #999;margin-right:5px;"></div>0–${t[0]}%</div>`;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[1]};border:0.5px solid #999;margin-right:5px;"></div>${t[0]}–${t[1]}%</div>`;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[2]};border:0.5px solid #999;margin-right:5px;"></div>${t[1]}–${t[2]}%</div>`;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[3]};border:0.5px solid #999;margin-right:5px;"></div>${t[2]}–${t[3]}%</div>`;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[4]};border:0.5px solid #999;margin-right:5px;"></div>${t[3]}%+</div>`;
+        html = rampLegendHtml('Youth', '0–14 years', window.ageLayersConfig.youthColors, window.ageLayersConfig.youthThresholds, '%');
       } else if (elderlyOn && !densityOn && !youthOn) {
-        html = '<strong>Elderly (65+ years; in %)</strong><br>';
-        const t = window.ageLayersConfig.elderlyThresholds;
-        const c = window.ageLayersConfig.elderlyColors;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[0]};border:0.5px solid #999;margin-right:5px;"></div>0–${t[0]}%</div>`;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[1]};border:0.5px solid #999;margin-right:5px;"></div>${t[0]}–${t[1]}%</div>`;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[2]};border:0.5px solid #999;margin-right:5px;"></div>${t[1]}–${t[2]}%</div>`;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[3]};border:0.5px solid #999;margin-right:5px;"></div>${t[2]}–${t[3]}%</div>`;
-        html += `<div style="display:flex; margin:3px 0;"><div style="width:10px;height:10px;background:${c[4]};border:0.5px solid #999;margin-right:5px;"></div>${t[3]}%+</div>`;
+        html = rampLegendHtml('Elderly', '65+ years', window.ageLayersConfig.elderlyColors, window.ageLayersConfig.elderlyThresholds, '%');
       }
       
       legendContent.innerHTML = html || 'Select one layer';
@@ -252,7 +244,8 @@
     };
     const CITY_AUTO = {};                         // per-city samplers, keyed by prefix
     // Shared by both cities: segment ids, whether the origin is fixed, picking on/off.
-    const OD_SEGS = { origin: null, fixed: false, dests: [], picking: false };
+    // forced: destinations accepted outside the frame; like the origin they use the same segment in every city
+    const OD_SEGS = { origin: null, fixed: false, dests: [], destsFixed: false, forced: new Set(), picking: false };
 
     // Same geometry as drawGrid(): bearing 0 = north, clockwise; segId = sector * circles + ring.
     function segmentOf(lat, lng, c, g) {
@@ -422,34 +415,40 @@
         const c = FRAME_CFG.color, circles = ctx.grid().circles;
         const oSid = R(OD_SEGS.origin), o = oSid === null ? null : pointFor(oSid);
         [OD_SEGS.origin, ...OD_SEGS.dests].map(R).forEach(sid => {
-          if (sid !== null) L.polygon(ctx.segPoints(sid), { color: c, weight: 2, fill: false, pane: ctx.panes.routes, interactive: false }).addTo(group);
+          if (sid !== null && ctx.showOutlines()) L.polygon(ctx.segPoints(sid), { color: c, weight: 2, fill: false, pane: ctx.panes.routes, interactive: false }).addTo(group);
         });
+        // A point can be dragged within its segment until it is fixed; it cannot leave the segment.
+        const keepInside = (m, sid, onMove) => {
+          let last = m.getLatLng();
+          m.on('drag', () => {
+            const ll = m.getLatLng();
+            if (segmentOf(ll.lat, ll.lng, ctx.hub(), ctx.grid()) === sid) { last = ll; if (onMove) onMove(ll); }
+            else m.setLatLng(last);
+          });
+          m.on('dragend', () => points.set(sid, { lat: last.lat, lng: last.lng, manual: true }));
+        };
+        const dOpen = OD_SEGS.fixed && !OD_SEGS.destsFixed;
         OD_SEGS.dests.forEach((pick, i) => {
           const sid = R(pick), d = sid === null ? null : pointFor(sid);
           if (!d) return;
-          if (o) {
-            L.polyline([o, d], { color: '#fff', weight: 5, opacity: 0.9, pane: ctx.panes.routes, interactive: false }).addTo(group);
-            L.polyline([o, d], { color: c, weight: 2, dashArray: '6,4', pane: ctx.panes.routes, interactive: false }).addTo(group);
-          }
-          L.marker(d, { pane: ctx.panes.markers, icon: L.divIcon({
-            className: 'center-icon', iconSize: [16, 16], iconAnchor: [8, 8],
-            html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;background:${c};color:#fff;font-weight:bold;font-size:9px;border:1px solid #fff;box-shadow:0 2px 3px rgba(0,0,0,.3);">${i + 1}</div>`
-          }) }).bindPopup(`D${i + 1}<br>Segment ${segLabel(sid, circles)}` + (sid !== pick ? `<br>nearest eligible for ${segLabel(pick, circles)}` : '')).addTo(group);
+          const lines = o ? [
+            L.polyline([o, d], { color: '#fff', weight: 5, opacity: 0.9, pane: ctx.panes.routes, interactive: false }).addTo(group),
+            L.polyline([o, d], { color: c, weight: 2, dashArray: '6,4', pane: ctx.panes.routes, interactive: false }).addTo(group)
+          ] : [];
+          const dm = L.marker(d, { pane: ctx.panes.markers, draggable: dOpen, icon: L.divIcon({
+            className: (dOpen ? 'origin-icon' : 'center-icon') + ' sampled', iconSize: [16, 16], iconAnchor: [8, 8],
+            html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;background:${dOpen ? '#fff' : c};color:${dOpen ? c : '#fff'};font-weight:bold;font-size:9px;border:2px solid ${c};box-sizing:border-box;box-shadow:0 2px 3px rgba(0,0,0,.3);">${i + 1}</div>`
+          }) }).bindPopup(`D${i + 1}<br>Segment ${segLabel(sid, circles)}` + (sid !== pick ? `<br>nearest eligible for ${segLabel(pick, circles)}` : '') +
+            (dOpen ? '<br>Drag to adjust within the segment' : '')).addTo(group);
+          if (dOpen) keepInside(dm, sid, (ll) => lines.forEach(l => l.setLatLngs([o, ll])));
         });
         if (!o) return;
         const sid = oSid, open = !OD_SEGS.fixed;
         const om = L.marker(o, { pane: ctx.panes.markers, draggable: open, icon: L.divIcon({
-          className: (open ? 'origin-icon' : 'center-icon') + ' sampled-origin', iconSize: [18, 18], iconAnchor: [9, 9],
+          className: (open ? 'origin-icon' : 'center-icon') + ' sampled sampled-origin', iconSize: [18, 18], iconAnchor: [9, 9],
           html: `<div style="width:18px;height:18px;box-sizing:border-box;border:3px solid ${c};border-radius:50%;background:${open ? '#fff' : c};box-shadow:0 1px 3px rgba(0,0,0,.3);"></div>`
         }) }).bindPopup(`Origin<br>Segment ${segLabel(sid, circles)}${open ? '<br>Drag to adjust within the segment' : ''}`).addTo(group);
-        // Manual adjustment: the marker cannot leave its segment.
-        let last = om.getLatLng();
-        om.on('drag', () => {
-          const ll = om.getLatLng();
-          if (segmentOf(ll.lat, ll.lng, ctx.hub(), ctx.grid()) === sid) last = ll;
-          else om.setLatLng(last);
-        });
-        om.on('dragend', () => points.set(sid, { lat: last.lat, lng: last.lng, manual: true }));
+        if (open) keepInside(om, sid);
       }
 
       return {
@@ -474,11 +473,14 @@
           return { ok: true, type: st.density >= FRAME_CFG.minDensity ? 'residential' : 'non-residential' };
         },
         // Before the origin is fixed this redraws the origin; afterwards only destinations.
+        // Re-draw: new random points for what is not fixed yet (origin before Fix Origin, destinations before Fix Destinations).
         redraw() {
+          if (OD_SEGS.destsFixed) return false;
           const oSid = R(OD_SEGS.origin), o = OD_SEGS.fixed ? points.get(oSid) : null;
           points.clear();
           if (o) points.set(oSid, o);
           render();
+          return true;
         },
         forget: (sid) => points.delete(sid),
         clearPoints: () => points.clear(),
@@ -489,7 +491,7 @@
               : { picked: segLabel(pick, circles), segment: segLabel(sid, circles), type: ctx.segType(sid), ...pointFor(sid) };
           };
           return {
-            grid: ctx.grid(), hub: ctx.hub(), originFixed: OD_SEGS.fixed,
+            grid: ctx.grid(), hub: ctx.hub(), originFixed: OD_SEGS.fixed, destinationsFixed: OD_SEGS.destsFixed,
             origin: OD_SEGS.origin === null ? null : pt(OD_SEGS.origin),
             destinations: OD_SEGS.dests.map((sid, i) => ({ id: `D${i + 1}`, ...pt(sid) }))
           };
@@ -502,14 +504,16 @@
       Object.values(CITY_AUTO).forEach(c => { c.render(); c.ui(); c.info(msg); });
     }
     function odReset() {
-      Object.assign(OD_SEGS, { origin: null, fixed: false, dests: [] });
+      Object.assign(OD_SEGS, { origin: null, fixed: false, dests: [], destsFixed: false });
+      OD_SEGS.forced.clear();
       Object.values(CITY_AUTO).forEach(c => c.clearPoints());
     }
     // Each city has its own frame. A pick is a segment position (sector, ring); a city uses that
     // segment if it is in its frame, otherwise the nearest segment of its frame in the same ring,
     // at most FRAME_CFG.maxShift sectors away; null if there is none.
     function resolveSeg(c, sid) {
-      if (sid === null || c.inFrame(sid)) return sid;
+      // the origin may be any segment and is the same segment in every city
+      if (sid === null || sid === OD_SEGS.origin || OD_SEGS.forced.has(sid) || c.inFrame(sid)) return sid;
       const { circles, sectors } = c.grid(), ring = sid % circles, sec = Math.floor(sid / circles);
       let best = null, bd = Infinity;
       for (let k = 0; k < sectors; k++) {
@@ -532,8 +536,12 @@
         return `${c.name} ${km} km (${Math.round(a / 1e6)} km\u00b2)`;
       }).join(', ') + '.';
     }
-    // keep = only gates or ring road changed (grid unchanged): O/D picks that still qualify stay.
-    function buildFrames(from, msg, keep) {
+    // mode: 'reset'    = new frame, O/D cleared (first build, rings or sectors changed)
+    //       'geometry' = scale, rotation or center changed: picks stay, their random points are redrawn
+    //       'criteria' = gates or ring road changed: picks and points stay
+    // Picks that no longer resolve in some city are dropped and listed.
+    function buildFrames(from, msg, mode = 'reset') {
+      const keep = mode !== 'reset';
       CITY_AUTO[from].readCriteria(); // criteria apply to both cities
       Object.values(CITY_AUTO).forEach(c => c.writeCriteria());
       const g = CITY_AUTO[from].grid();
@@ -542,7 +550,7 @@
       const cities = Object.values(CITY_AUTO);
       cities.forEach(c => {
         c.setCounts(g.circles, g.sectors); // segment indices must mean the same in both cities
-        c.build(keep);
+        c.build(mode === 'criteria');
       });
       // Each city's frame is decided by its own data only.
       const n = g.circles * g.sectors;
@@ -569,38 +577,55 @@
     }
     // Fit, gates and ring road always (re)build the frame; grid sliders and the grid center
     // rebuild it only once a frame exists, so the grid can be set up first.
-    function refreshFrame(from, msg, keep, gridOnly) {
+    function refreshFrame(from, msg, mode, gridOnly) {
       if (gridOnly && !Object.values(CITY_AUTO).some(c => c.frameBuilt())) return;
       Object.keys(CITY_AUTO).forEach(c => document.getElementById(`${c}-autoInfo`).textContent = 'Updating frame...');
-      setTimeout(() => buildFrames(from, msg + ' Frame updated.', keep), 30); // let the text repaint first
+      setTimeout(() => buildFrames(from, msg + ' Frame updated.', mode), 30); // let the text repaint first
     }
     // Step 2 (origin not fixed): a click sets or moves the common origin segment.
     // Step 3 (origin fixed): a click adds a destination segment, a second click removes it.
-    function odPick(sid) {
+    // Picks a segment (sid) clicked in city `from`. Returns the message shown at the click point.
+    // Origin: any segment, the same in both cities. Destinations: in the clicked city only its own frame
+    // segments, so the point lands in the segment you clicked; the other city may use its nearest eligible neighbour.
+    function odPick(sid, from) {
       const cs = Object.values(CITY_AUTO), circles = cs[0].grid().circles, lab = (x) => segLabel(x, circles);
-      if (!cs.some(c => c.inFrame(sid)))
-        return odRender(`${lab(sid)} is not eligible in any city. ` + cs.map(c => `${c.name}: ${whyOut(c, sid)}`).join('; ') + '.');
-      const res = cs.map(c => [c, resolveSeg(c, sid)]);
-      const none = res.filter(([, r]) => r === null).map(([c]) => c.name);
-      if (none.length) return odRender(`${lab(sid)}: ${none.join(' and ')} has no eligible segment here or in the neighbouring sectors of this ring.`);
-      const removing = sid === OD_SEGS.origin || OD_SEGS.dests.includes(sid);
-      if (!removing) { // two picks must not fall into the same segment of a city
-        const clash = res.filter(([c, r]) => [OD_SEGS.fixed ? OD_SEGS.origin : null, ...OD_SEGS.dests]
-          .some(x => x !== null && resolveSeg(c, x) === r)).map(([c, r]) => `${c.name} ${lab(r)}`);
-        if (clash.length) return odRender(`Already used: ${clash.join(', ')}.`);
-      }
-      const subs = res.filter(([, r]) => r !== sid).map(([c, r]) => `${c.name} uses ${lab(r)} (${lab(sid)}: ${whyOut(c, sid)}).`).join(' ');
-      if (!OD_SEGS.fixed) {
-        if (OD_SEGS.origin !== null) cs.forEach(c => c.forget(resolveSeg(c, OD_SEGS.origin)));
+      const say = (m) => { odRender(m); return m; };
+      if (!OD_SEGS.fixed) { // the origin: any segment, no frame restriction
+        if (sid === OD_SEGS.origin) return say(`${lab(sid)} is already the origin. Drag the point to adjust it, then Fix Origin.`);
+        if (OD_SEGS.origin !== null) cs.forEach(c => c.forget(OD_SEGS.origin));
         OD_SEGS.origin = sid;
-      } else if (sid === OD_SEGS.origin) {
-        return odRender('This is the origin segment.');
-      } else if (OD_SEGS.dests.includes(sid)) {
-        OD_SEGS.dests = OD_SEGS.dests.filter(x => x !== sid);
-      } else {
-        OD_SEGS.dests.push(sid);
+        const out = cs.filter(c => !c.inFrame(sid)).map(c => c.name);
+        return say(`Origin: ${lab(sid)}.` + (out.length ? ` Outside the sampling frame in ${out.join(' and ')}.` : ''));
       }
-      odRender(removing ? '' : subs);
+      if (sid === OD_SEGS.origin) return say(`${lab(sid)} is the origin segment.`);
+      if (OD_SEGS.destsFixed) return say('Destinations are fixed. Press 4. Change Destinations to edit them.');
+      const dIdx = OD_SEGS.dests.indexOf(sid);
+      if (dIdx >= 0) { // second click on a destination removes it
+        OD_SEGS.dests.splice(dIdx, 1);
+        OD_SEGS.forced.delete(sid);
+        return say(`D${dIdx + 1} removed (${lab(sid)}).`);
+      }
+      // Outside the frame here, or no counterpart in the other city: warn, and add only if confirmed.
+      // A confirmed destination uses this same segment in every city.
+      const me = from ? CITY_AUTO[from] : cs[0];
+      let res = cs.map(c => [c, resolveSeg(c, sid)]);
+      const issues = [!me.inFrame(sid) ? `${me.name}: ${whyOut(me, sid)}` : null,
+        ...res.filter(([c, r]) => r === null && c !== me).map(([c]) => `${c.name}: no eligible segment here or in the neighbouring sectors`)].filter(Boolean);
+      const forced = issues.length > 0;
+      if (forced) {
+        if (!confirm(`${lab(sid)} is outside the sampling frame.\n\n${issues.join('\n')}\n\nAdd it as a destination anyway?`)) return say(`${lab(sid)} not added.`);
+        res = cs.map(c => [c, sid]);
+      }
+      // two picks must not fall into the same segment of a city
+      const picks = [OD_SEGS.fixed ? OD_SEGS.origin : null, ...OD_SEGS.dests];
+      const name = (x) => x === OD_SEGS.origin ? 'the origin' : 'D' + (OD_SEGS.dests.indexOf(x) + 1);
+      const clash = res.map(([c, r]) => [c, r, picks.find(x => x !== null && resolveSeg(c, x) === r)])
+        .filter(([, , x]) => x !== undefined).map(([c, r, x]) => `${c.name} ${lab(r)} is already used by ${name(x)}`);
+      if (clash.length) return say(`${lab(sid)} cannot be picked: ${clash.join('; ')}.`);
+      const subs = res.filter(([, r]) => r !== sid).map(([c, r]) => ` ${c.name} uses ${lab(r)} (${whyOut(c, sid)}).`).join('');
+      OD_SEGS.dests.push(sid);
+      if (forced) OD_SEGS.forced.add(sid);
+      return say(`D${OD_SEGS.dests.length} added: ${lab(sid)}${forced ? ', outside the frame' : ''}.` + subs);
     }
   </script>
   <style>
@@ -629,11 +654,17 @@
     .sidebar label { font-size: 12px; color: #666; margin: 0.3rem 0; display: block; font-weight: 500; }
     .sidebar input, .sidebar select { width: 100%; padding: 4px 0; border: 1px solid #ddd; border-radius: 4px; margin-bottom: 0.6rem; }
     .loading-note { font-size: 12px; color: #999; margin-bottom: 1rem; padding: 6px; background: #f0f0f0; border-radius: 3px; }
-    button { width: 100%; padding: 4px 6px; border: 1px solid #e9b1ae; border-radius: 3px; cursor: pointer; margin-bottom: 0.4rem; font-weight: 500; font-size: 12px; color: #a8322e; background: #fcefee; box-shadow: 0 1px 1px rgba(0,0,0,0.08); }
-    button:hover { background: #f8dedc; border-color: #df9995; }
+    /* Buttons: neutral = optional tools and display toggles; .step = the sampling workflow 1-5 */
+    button { width: 100%; padding: 4px 6px; border: 1px solid #cfd4d9; border-radius: 3px; cursor: pointer; margin-bottom: 0.4rem; font-weight: 500; font-size: 12px; color: #3c4248; background: #f5f6f7; box-shadow: 0 1px 1px rgba(0,0,0,0.06); }
+    button:hover { background: #eaedf0; border-color: #b9c0c7; }
     button:active { box-shadow: none; transform: translateY(1px); }
-    button:disabled, button:disabled:hover { opacity: 0.45; cursor: default; background: #fcefee; border-color: #e9b1ae; box-shadow: none; transform: none; }
-    button.on { background: #eceef0; border-color: #4a5058; color: #2f3439; }   /* active mode: light graphite */
+    button.on { background: #dfe3e7; border-color: #4a5058; color: #22262a; }   /* active mode */
+    button.step { background: #fff; border-color: #c0453e; color: #a8322e; font-weight: 600; } /* workflow step */
+    button.step:hover { background: #fbecea; }
+    button.step.now { background: #c0453e; color: #fff; }                                      /* do this now */
+    button.step.now:hover { background: #a8322e; }
+    button:disabled, button:disabled:hover { opacity: 0.4; cursor: default; box-shadow: none; transform: none; }
+    button.step:disabled, button.step:disabled:hover { background: #fff; }
     .sidebar .sec { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #d9534f; border-top: 1px solid #eee; padding-top: 0.6rem; margin: 0.9rem 0 0.2rem; }
     .sidebar .val { font-size: 12px; color: #999; margin-bottom: 0.6rem; }
     .sidebar .crit { display: grid; grid-template-columns: 1fr 56px; gap: 3px 6px; align-items: center; font-size: 12px; color: #666; margin: 0.2rem 0 0.5rem; }
@@ -646,6 +677,7 @@
 
     /* Smaller default font for the Leaflet layers control panel */
     .leaflet-control-layers { font-size: 12px; }
+    .leaflet-top { z-index: 1001; } /* an expanded layers box lies above the legends */
     .leaflet-control-layers label { margin: 2px 0; }
     .leaflet-control-layers-base::before { content: 'Base maps'; display: block; font-weight: bold; margin-bottom: 2px; }
 
@@ -658,6 +690,9 @@
       border: none !important;
     }
     [class*="-pick-pane"] path:focus { outline: none; } /* no focus box around a picked segment */
+    /* while picking, markers let clicks through to the segments; only the draggable sampled origin stays active */
+    .picking .leaflet-marker-icon:not(.sampled.leaflet-marker-draggable) { pointer-events: none; }
+    .leaflet-popup.pick-msg, .leaflet-popup.pick-msg * { pointer-events: none; } /* messages never block the next click */
     .marker-icon, .origin-icon { cursor: grab !important; }
     .marker-icon:active, .origin-icon:active { cursor: grabbing !important; }
   </style>
@@ -696,13 +731,17 @@
             <label>Scale (km):</label>
             <input type="range" id="bcn-scale" min="2" max="20" step="0.1" value="10">
             <div class="val"><span id="bcn-scale-val">10</span> km</div>
-            <button id="bcn-autoFitBtn">Fit Scale to City Size</button>
+            <button id="bcn-autoFitBtn" class="step">1. Fit Scale to City Size</button>
             <label>Rotation:</label>
             <input type="range" id="bcn-rotation" min="0" max="360" value="0">
             <div class="val"><span id="bcn-rotation-val">0</span>°</div>
             <button id="bcn-adjustGridBtn">Adjust Grid Segments</button>
+            <button id="bcn-resetSegBtn">Reset Segments</button>
+            <button id="bcn-gridLinesBtn">Grid Lines: On</button>
+            <button id="bcn-segShowBtn">Segments: On</button>
 
             <div class="sec">Routes</div>
+            <button id="bcn-batchBtn">Batch: June</button>
             <button id="bcn-routeColorBtn">Routes: Black</button>
             <button id="bcn-resetDestinationsBtn">Reset All (Origin + Routes)</button>
 
@@ -722,16 +761,18 @@
             </div>
             <div class="val">Others are non-residential</div>
             <div class="val"><span class="sw" style="background:#1e8449"></span>residential&nbsp;&nbsp; <span class="sw" style="background:#4a90c2"></span>non-residential</div>
-            <button id="bcn-autoFrameBtn">1. Build Sampling Frame</button>
+            <button id="bcn-autoFrameBtn" class="step">2. Build Sampling Frame</button>
             <div class="val">The frame also updates by itself when you change the gates, the ring road or the grid.</div>
-            <button id="bcn-autoOriginBtn">2. Pick Common Origin Segment</button>
-            <button id="bcn-autoFixBtn">Fix Origin &rarr; Next</button>
-            <button id="bcn-autoDestBtn">3. Pick Destination Segments</button>
+            <button id="bcn-autoOriginBtn" class="step">3. Pick Common Origin Segment</button>
+            <button id="bcn-autoFixBtn" class="step">Fix Origin &rarr; Next</button>
+            <button id="bcn-autoDestBtn" class="step">4. Pick Destination Segments</button>
+            <button id="bcn-autoFixDestBtn" class="step">Fix Destinations &rarr; Next</button>
             <button id="bcn-autoRedrawBtn">Re-draw Random Points</button>
-            <button id="bcn-autoClearBtn">Clear O/D Segments</button>
+            <button id="bcn-autoOutlineBtn">Picked Segments: On</button>
+            <button id="bcn-autoClearBtn">Clear O/D Pairs</button>
             <button id="bcn-autoViewBtn">Show: Manual + Sampled</button>
-            <button id="bcn-autoCopyBtn">Copy Sampled OD (JSON)</button>
-            <div class="val" id="bcn-autoInfo" style="white-space:pre-line;">Set the grid, then build the sampling frame.</div>
+            <button id="bcn-autoCopyBtn" class="step">5. Copy Sampled OD (JSON)</button>
+            <div class="val" id="bcn-autoInfo" style="white-space:pre-line;">Steps 1-2: fit the grid scale, set the gates, then Build Sampling Frame.</div>
 
             <div class="loading-note" id="bcn-loadingStatus">Loading data...</div>
           </div>
@@ -765,13 +806,17 @@
             <label>Scale (km):</label>
             <input type="range" id="lj-scale" min="2" max="20" step="0.1" value="10">
             <div class="val"><span id="lj-scale-val">10</span> km</div>
-            <button id="lj-autoFitBtn">Fit Scale to City Size</button>
+            <button id="lj-autoFitBtn" class="step">1. Fit Scale to City Size</button>
             <label>Rotation:</label>
             <input type="range" id="lj-rotation" min="0" max="360" value="0">
             <div class="val"><span id="lj-rotation-val">0</span>°</div>
             <button id="lj-adjustGridBtn">Adjust Grid Segments</button>
+            <button id="lj-resetSegBtn">Reset Segments</button>
+            <button id="lj-gridLinesBtn">Grid Lines: On</button>
+            <button id="lj-segShowBtn">Segments: On</button>
 
             <div class="sec">Routes</div>
+            <button id="lj-batchBtn">Batch: June</button>
             <button id="lj-routeColorBtn">Routes: Black</button>
             <button id="lj-resetDestinationsBtn">Reset All (Origin + Routes)</button>
 
@@ -791,24 +836,25 @@
             </div>
             <div class="val">Others are non-residential</div>
             <div class="val"><span class="sw" style="background:#1e8449"></span>residential&nbsp;&nbsp; <span class="sw" style="background:#4a90c2"></span>non-residential</div>
-            <button id="lj-autoFrameBtn">1. Build Sampling Frame</button>
+            <button id="lj-autoFrameBtn" class="step">2. Build Sampling Frame</button>
             <div class="val">The frame also updates by itself when you change the gates, the ring road or the grid.</div>
-            <button id="lj-autoOriginBtn">2. Pick Common Origin Segment</button>
-            <button id="lj-autoFixBtn">Fix Origin &rarr; Next</button>
-            <button id="lj-autoDestBtn">3. Pick Destination Segments</button>
+            <button id="lj-autoOriginBtn" class="step">3. Pick Common Origin Segment</button>
+            <button id="lj-autoFixBtn" class="step">Fix Origin &rarr; Next</button>
+            <button id="lj-autoDestBtn" class="step">4. Pick Destination Segments</button>
+            <button id="lj-autoFixDestBtn" class="step">Fix Destinations &rarr; Next</button>
             <button id="lj-autoRedrawBtn">Re-draw Random Points</button>
-            <button id="lj-autoClearBtn">Clear O/D Segments</button>
+            <button id="lj-autoOutlineBtn">Picked Segments: On</button>
+            <button id="lj-autoClearBtn">Clear O/D Pairs</button>
             <button id="lj-autoViewBtn">Show: Manual + Sampled</button>
-            <button id="lj-autoCopyBtn">Copy Sampled OD (JSON)</button>
-            <div class="val" id="lj-autoInfo" style="white-space:pre-line;">Set the grid, then build the sampling frame.</div>
+            <button id="lj-autoCopyBtn" class="step">5. Copy Sampled OD (JSON)</button>
+            <div class="val" id="lj-autoInfo" style="white-space:pre-line;">Steps 1-2: fit the grid scale, set the gates, then Build Sampling Frame.</div>
 
             <div class="loading-note" id="lj-loadingStatus">Loading data...</div>
           </div>
           <div class="map" id="lj-map">
             <!-- Legend Panel - Inside Map -->
-            <div id="legend-panel" style="position: absolute; left: 20px; bottom: 20px; width: 220px; background: white; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.15); z-index: 999; padding: 12px; display: none; max-height: 300px; overflow-y: auto;">
-              <div style="font-weight: bold; margin-bottom: 8px; font-size: 12px;">Legend</div>
-              <div id="legend-content" style="font-size: 12px; color: #999;">Select a layer</div>
+            <div id="legend-panel" style="background: white; border-radius: 4px; box-shadow: 0 1px 4px rgba(0,0,0,0.2); padding: 5px 7px; display: none;">
+              <div id="legend-content" style="font-size: 11px; color: #999;">Select a layer</div>
             </div>
           </div>
         </div>
@@ -828,10 +874,17 @@
       const id = (name) => `${p}-${name}`;
       const el = (name) => document.getElementById(id(name));
 
-      const origin = { lat: cfg.origin.lat, lng: cfg.origin.lng };
-      const originalOrigin = { ...origin };
-      const destinations = cfg.destinations.map(d => ({ ...d }));
-      const originalDestinations = destinations.map(d => ({ ...d }));
+      // Route batches: June (original) and November (new). Each keeps its own edits and reset copy.
+      const copyB = (o, d) => ({ origin: { ...o }, dests: d.map(x => ({ ...x })) });
+      const batches = {
+        june: { ...copyB(cfg.origin, cfg.destinations), reset: copyB(cfg.origin, cfg.destinations) },
+        nov: { ...copyB(cfg.novOrigin, cfg.novDestinations), reset: copyB(cfg.novOrigin, cfg.novDestinations) }
+      };
+      const NOV_COLOR = '#1f6fd1';
+      let batchMode = 'june'; // june | nov | both
+      const shownBatches = () => batchMode === 'both' ? ['june', 'nov'] : [batchMode];
+      const batchColor = (k) => batchMode === 'both' && k === 'nov' ? NOV_COLOR : routeColor;
+      const origin = batches.june.origin;
 
       // ---- Map + basemaps ----
       const map = L.map(id('map')).setView([origin.lat, origin.lng], 13);
@@ -930,11 +983,11 @@
         const trafficLegend = L.control({ position: 'bottomright' });
         trafficLegend.onAdd = () => {
           const div = L.DomUtil.create('div');
-          div.style.cssText = 'background:white; padding:10px 12px; border-radius:4px; box-shadow:0 2px 8px rgba(0,0,0,0.15); font-size:12px;';
+          div.style.cssText = 'background:white; padding:5px 7px; border-radius:4px; box-shadow:0 1px 4px rgba(0,0,0,0.2); font-size:10px; line-height:1.2;';
           const items = [['#2f9e6f', '≥ 90 %'], ['#b9c33a', '75–90 %'], ['#ec9a29', '50–75 %'], ['#d1373f', '< 50 %'], ['#b5bcc3', 'Pedestrian / no data']];
-          div.innerHTML = `<strong>${cfg.trafficLabel}</strong><br><span style="color:#999; font-size:11px;">speed / free-flow</span>` +
-            items.map(([c, l]) => `<div style="display:flex; align-items:center; margin:3px 0;"><div style="width:16px;height:3px;background:${c};margin-right:6px;"></div>${l}</div>`).join('') +
-            '<div style="display:flex; align-items:center; margin:3px 0;"><div style="width:16px;height:0;border-top:3px dashed #1d2329;margin-right:6px;"></div>Closed</div>';
+          div.innerHTML = `<div style="font-size:11px;"><strong>${cfg.trafficLabel}</strong> <span style="color:#999;">speed / free-flow</span></div>` +
+            items.map(([c, l]) => `<div style="display:flex; align-items:center; margin:1px 0;"><div style="width:14px;height:3px;background:${c};margin-right:5px;"></div>${l}</div>`).join('') +
+            '<div style="display:flex; align-items:center; margin:1px 0;"><div style="width:14px;height:0;border-top:3px dashed #1d2329;margin-right:5px;"></div>Closed</div>';
           return div;
         };
         trafficPeakLayer.on('add', () => trafficLegend.addTo(map));
@@ -1178,10 +1231,10 @@
           bcnCells.push(cell);
         });
 
-        bcnLegend = L.control({ position: 'bottomleft' });
+        bcnLegend = L.control({ position: 'bottomright' });
         bcnLegend.onAdd = () => {
           const div = L.DomUtil.create('div');
-          div.style.cssText = 'background:white; padding:10px 12px; border-radius:4px; box-shadow:0 2px 8px rgba(0,0,0,0.15); font-size:12px;';
+          div.style.cssText = 'background:white; padding:5px 7px; border-radius:4px; box-shadow:0 1px 4px rgba(0,0,0,0.2);';
           div.innerHTML = densityLegendHtml(densityMode === 'rel', densityMode === 'rel' ? relBreaks : window.ageLayersConfig.densityThresholds);
           return div;
         };
@@ -1253,8 +1306,11 @@
         : '\u2713 ' + parts.join(', ');
 
       // ---- Panes ----
+      // above the thematic layers (overlayPane 400): frame shading, grid lines, sampled O/D
+      map.createPane(id('frame')).style.zIndex = 405;
       const gridPane = map.createPane(id('grid'));
-      gridPane.style.zIndex = 250;
+      gridPane.style.zIndex = 410;
+      map.createPane(id('sampled')).style.zIndex = 420;
       const routePane = map.createPane(id('routes'));
       routePane.style.zIndex = 400;
       const markerPane = map.createPane(id('markers'));
@@ -1268,9 +1324,13 @@
       let adjustingGrid = false;
       const selectedSegments = new Set();
 
-      // Sampling frame state: while a frame is shown the dashed grid is hidden.
-      let frameActive = false;
+      // Display toggles (the frame itself is unaffected)
+      let showGridLines = true, showSegments = true;
+      // Sampling frame state
       let frameBuilt = false; // once built, the frame follows every change
+      // Corrections by hand (Adjust Grid Segments) survive rebuilds; cleared when rings or sectors change.
+      const manualAdd = new Set(), manualRemove = new Set();
+      let countsKey = null;
       let segTypes = new Map(); // sid -> 'residential' | 'non-residential'
       const FRAME_STYLE = {
         'residential': { color: '#1e8449', fillColor: '#1e8449', fillOpacity: 0.3 },
@@ -1287,11 +1347,10 @@
           lat: gridCenter.lat + r * Math.cos(a * Math.PI / 180),
           lng: gridCenter.lng + r / Math.cos(gridCenter.lat * Math.PI / 180) * Math.sin(a * Math.PI / 180)
         });
-        const pts = [];
-        if (ring === 0) pts.push(gridCenter);
-        else for (let a = a1; a <= a2; a += 2) pts.push(at(r1, a));
-        for (let a = a2; a >= a1; a -= 2) pts.push(at(r2, a));
-        return pts;
+        // arcs in ~2° steps that always end exactly on the sector edges (a fixed 2° step left
+        // wedge-shaped gaps whenever the sector angle was not a multiple of 2°)
+        const k = Math.ceil((a2 - a1) / 2), arc = (r, from, to) => Array.from({ length: k + 1 }, (_, i) => at(r, from + (to - from) * i / k));
+        return [...(ring === 0 ? [gridCenter] : arc(r1, a1, a2)), ...arc(r2, a2, a1)];
       }
 
       function drawGrid() {
@@ -1302,13 +1361,12 @@
         const scaleKm = parseFloat(el('scale').value);
         const rotation = parseInt(el('rotation').value);
         let segId = 0;
-        const gridLines = !frameActive || adjustingGrid;
 
         // Draw concentric circles
-        for (let i = 1; i <= circles && gridLines; i++) {
+        for (let i = 1; i <= circles && showGridLines; i++) {
           L.circle(gridCenter, {
             radius: (scaleKm / circles) * i * 1000,
-            fill: false, color: '#222', weight: 1, dashArray: '4,4', pane: id('grid')
+            fill: false, color: '#222', weight: 1, dashArray: '4,4', pane: id('grid'), interactive: false
           }).addTo(gridGroup);
         }
 
@@ -1321,8 +1379,8 @@
           const destLng = gridCenter.lng + dist / Math.cos(gridCenter.lat * Math.PI / 180) * Math.sin(rad);
           
           // Draw radial line
-          if (gridLines) L.polyline([gridCenter, { lat: destLat, lng: destLng }], {
-            color: '#444', weight: 0.7, dashArray: '3,3', pane: id('grid')
+          if (showGridLines) L.polyline([gridCenter, { lat: destLat, lng: destLng }], {
+            color: '#444', weight: 0.7, dashArray: '3,3', pane: id('grid'), interactive: false
           }).addTo(gridGroup);
 
           // Create clickable segments (one per ring in this sector)
@@ -1330,13 +1388,15 @@
             const isSelected = selectedSegments.has(segId);
             const segPoints = segmentPoints(i, ring);
 
-            if (adjustingGrid || isSelected) {
+            if (adjustingGrid || (isSelected && showSegments)) {
               const seg = L.polygon(segPoints, {
                 color: isSelected ? '#27ae60' : '#aaa',
                 fillColor: isSelected ? '#2ecc71' : '#bbb',
                 fillOpacity: isSelected ? 0.15 : 0.3,
                 weight: 0.5,
                 interactive: adjustingGrid,
+                // while adjusting, segments sit above the thematic layers (their popups would swallow clicks)
+                pane: adjustingGrid ? id('pick') : id('frame'),
                 ...(isSelected && FRAME_STYLE[segTypes.get(segId)])
               });
               
@@ -1344,13 +1404,7 @@
                 const cid = segId;
                 seg.on('click', (e) => {
                   L.DomEvent.stopPropagation(e);
-                  if (selectedSegments.has(cid)) {
-                    selectedSegments.delete(cid);
-                  } else {
-                    selectedSegments.add(cid);
-                  }
-                  if (frameActive) odRender(); // picks may now resolve to other segments
-                  drawGrid();
+                  toggleManual(cid);
                 });
               }
               
@@ -1372,10 +1426,13 @@
       function drawRoutes() {
         routeGroup.clearLayers();
         if (!routeColor) return;   // routes switched off
-        destinations.forEach(dest => {
-          // White casing under a dark line: stays readable over the red density cells
-          L.polyline([origin, dest], { color: '#ffffff', weight: 5, opacity: 0.9, pane: id('routes'), interactive: false }).addTo(routeGroup);
-          L.polyline([origin, dest], { color: routeColor, weight: 2.5, opacity: 1, pane: id('routes') }).addTo(routeGroup);
+        shownBatches().forEach(k => {
+          const b = batches[k], col = batchColor(k);
+          b.dests.forEach(dest => {
+            // White casing under a dark line: stays readable over the red density cells
+            L.polyline([b.origin, dest], { color: '#ffffff', weight: 5, opacity: 0.9, pane: id('routes'), interactive: false }).addTo(routeGroup);
+            L.polyline([b.origin, dest], { color: col, weight: 2.5, opacity: 1, pane: id('routes') }).addTo(routeGroup);
+          });
         });
       }
 
@@ -1383,31 +1440,34 @@
         markerGroup.clearLayers();
         if (!routeColor) return;   // routes switched off
 
-        destinations.forEach((dest, idx) => {
-          const icon = L.divIcon({
-            html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;background:${routeColor};color:white;border-radius:50%;font-weight:bold;font-size:9px;border:1px solid white;box-shadow:0 2px 3px rgba(0,0,0,0.3);">${idx + 1}</div>`,
-            iconSize: [16, 16], iconAnchor: [8, 8], className: 'marker-icon', popupAnchor: [0, -10]
+        shownBatches().forEach(k => {
+          const b = batches[k], col = batchColor(k);
+          b.dests.forEach((dest, idx) => {
+            const icon = L.divIcon({
+              html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;background:${col};color:white;border-radius:50%;font-weight:bold;font-size:9px;border:1px solid white;box-shadow:0 2px 3px rgba(0,0,0,0.3);">${idx + 1}</div>`,
+              iconSize: [16, 16], iconAnchor: [8, 8], className: 'marker-icon', popupAnchor: [0, -10]
+            });
+            const marker = L.marker(dest, { icon, pane: id('markers'), draggable: true }).addTo(markerGroup);
+            marker.on('drag', () => {
+              const pos = marker.getLatLng();
+              dest.lat = pos.lat;
+              dest.lng = pos.lng;
+              drawRoutes();
+            });
           });
-          const marker = L.marker(dest, { icon, pane: id('markers'), draggable: true }).addTo(markerGroup);
-          marker.on('drag', () => {
-            const pos = marker.getLatLng();
-            destinations[idx].lat = pos.lat;
-            destinations[idx].lng = pos.lng;
-            drawRoutes();
-          });
-        });
 
-        const originIcon = L.divIcon({
-          html: `<div style="width:8px;height:8px;background:${routeColor};border-radius:50%;border:1px solid white;box-shadow:0 1px 2px rgba(0,0,0,0.3);"></div>`,
-          iconSize: [8, 8], iconAnchor: [4, 4], className: 'origin-icon', popupAnchor: [0, -5]
-        });
-        const originMarker = L.marker(origin, { icon: originIcon, pane: id('markers'), draggable: true }).addTo(markerGroup);
-        originMarker.on('drag', () => {
-          const pos = originMarker.getLatLng();
-          origin.lat = pos.lat;
-          origin.lng = pos.lng;
-          drawRoutes();
-          drawGrid();
+          const originIcon = L.divIcon({
+            html: `<div style="width:8px;height:8px;background:${col};border-radius:50%;border:1px solid white;box-shadow:0 1px 2px rgba(0,0,0,0.3);"></div>`,
+            iconSize: [8, 8], iconAnchor: [4, 4], className: 'origin-icon', popupAnchor: [0, -5]
+          });
+          const originMarker = L.marker(b.origin, { icon: originIcon, pane: id('markers'), draggable: true }).addTo(markerGroup);
+          originMarker.on('drag', () => {
+            const pos = originMarker.getLatLng();
+            b.origin.lat = pos.lat;
+            b.origin.lng = pos.lng;
+            drawRoutes();
+            drawGrid();
+          });
         });
       }
 
@@ -1423,37 +1483,8 @@
 
       // ---- Grid center control ----
       let gridCenter = { lat: cfg.gridCenter.lat, lng: cfg.gridCenter.lng };
-      let selectingGridCenter = false;
-      let tempMarker = null;
 
-      el('setGridCenterBtn').addEventListener('click', () => {
-        selectingGridCenter = !selectingGridCenter;
-        const btn = el('setGridCenterBtn');
-        if (selectingGridCenter) {
-          btn.textContent = 'Click on map...';
-          btn.classList.add('on');
-          map.dragging.disable();
-        } else {
-          btn.textContent = 'Click Map to Set Center';
-          btn.classList.remove('on');
-          map.dragging.enable();
-          if (tempMarker) { markerGroup.removeLayer(tempMarker); tempMarker = null; }
-        }
-      });
 
-      map.on('click', (e) => {
-        if (selectingGridCenter) {
-          gridCenter = { lat: e.latlng.lat, lng: e.latlng.lng };
-          if (tempMarker) markerGroup.removeLayer(tempMarker);
-          el('gridCenterDisplay').textContent = `${gridCenter.lat.toFixed(4)}°, ${gridCenter.lng.toFixed(4)}°`;
-          selectingGridCenter = false;
-          el('setGridCenterBtn').textContent = 'Click Map to Set Center';
-          el('setGridCenterBtn').classList.remove('on');
-          map.dragging.enable();
-          update();
-          if (CITY_AUTO[p]) refreshFrame(p, 'Grid center changed.', false, true);
-        }
-      });
 
       el('routeColorBtn').addEventListener('click', () => {
         // Cycle: Black -> Red -> Off -> Black
@@ -1463,33 +1494,26 @@
         drawMarkers();
       });
 
-      el('adjustGridBtn').addEventListener('click', () => {
-        adjustingGrid = !adjustingGrid;
-        const btn = el('adjustGridBtn');
-        if (adjustingGrid) {
-          btn.textContent = 'Done Adjusting';
-          btn.classList.add('on');
-          segmentLayer.addTo(map);
-        } else {
-          btn.textContent = 'Adjust Grid Segments';
-          btn.classList.remove('on');
-          map.removeLayer(segmentLayer);
-        }
-        drawGrid();
-      });
 
       ['circles', 'sectors', 'scale', 'rotation'].forEach(param => {
         el(param).addEventListener('input', update);
       });
 
       el('resetDestinationsBtn').addEventListener('click', () => {
-        origin.lat = originalOrigin.lat;
-        origin.lng = originalOrigin.lng;
-        for (let i = 0; i < destinations.length; i++) {
-          destinations[i].lat = originalDestinations[i].lat;
-          destinations[i].lng = originalDestinations[i].lng;
-        }
+        shownBatches().forEach(k => {
+          const b = batches[k];
+          Object.assign(b.origin, b.reset.origin);
+          b.dests.forEach((d, i) => Object.assign(d, b.reset.dests[i]));
+        });
         update();
+      });
+
+      const batchLabels = { june: 'Batch: June', nov: 'Batch: November', both: 'Batch: June + November (blue)' };
+      el('batchBtn').addEventListener('click', () => {
+        batchMode = { june: 'nov', nov: 'both', both: 'june' }[batchMode];
+        el('batchBtn').textContent = batchLabels[batchMode];
+        drawRoutes();
+        drawMarkers();
       });
 
       // ---- Mode toggle ----
@@ -1557,52 +1581,115 @@
       }
       drawRing();
 
-      // drawing: a transparent layer above everything catches clicks (layers below open popups)
+      // ---- Map modes: set center, adjust the frame, draw the ring road; one at a time per map ----
+      // Clicks go to layers above the thematic layers, whose popups would otherwise swallow them.
       map.createPane(id('draw')).style.zIndex = 650;
       const catcher = L.rectangle([[-85, -179], [85, 179]], { pane: id('draw'), stroke: false, fillOpacity: 0 });
       const draft = L.layerGroup().addTo(map);
-      let drawing = null; // vertices while drawing
+      let mode = null;     // 'center' | 'adjust' | 'ring' | null
+      let drawing = null;  // ring-road vertices while drawing
       function drawDraft() {
         draft.clearLayers();
         if (drawing.length > 1) L.polygon(drawing, { pane: id('routes'), color: '#555', weight: 2, dashArray: '4,4', fillOpacity: 0.05, interactive: false }).addTo(draft);
         drawing.forEach(ll => L.circleMarker(ll, { pane: id('routes'), radius: 3, color: '#555', weight: 1, fillOpacity: 1, interactive: false }).addTo(draft));
         el('ringBtn').textContent = `Finish Ring Road (${drawing.length} points)`;
       }
-      catcher.on('click', (e) => { drawing.push(e.latlng); drawDraft(); });
-      catcher.on('contextmenu', (e) => { L.DomEvent.preventDefault(e.originalEvent); drawing.pop(); drawDraft(); }); // right-click: undo
-      el('ringBtn').addEventListener('click', () => {
-        if (!drawing) {
-          drawing = [];
-          OD_SEGS.picking = false; odRender('Click along the ring road, right-click to undo, then Finish.');
-          catcher.addTo(map); el('ringBtn').classList.add('on'); drawDraft();
-          el('ringResetBtn').textContent = 'Cancel Drawing';
-          return;
+      function setMode(m) {
+        // leave the current mode
+        if (mode === 'center') { el('setGridCenterBtn').textContent = 'Click Map to Set Center'; el('setGridCenterBtn').classList.remove('on'); }
+        if (mode === 'adjust') {
+          adjustingGrid = false; map.removeLayer(segmentLayer);
+          el('adjustGridBtn').textContent = 'Adjust Grid Segments'; el('adjustGridBtn').classList.remove('on');
         }
-        stopDrawing();
-        if (drawing.length >= 3) {
-          const c = drawing.map(ll => [+ll.lng.toFixed(6), +ll.lat.toFixed(6)]);
-          ringGeo = { type: 'FeatureCollection', features: [{ type: 'Feature', properties: { name: cfg.name + ' ring road area' },
-            geometry: { type: 'Polygon', coordinates: [[...c, c[0]]] } }] };
-          try { localStorage.setItem(ringKey, JSON.stringify(ringGeo)); } catch (e) { /* not kept */ }
-          drawRing();
-          refreshFrame(p, `Ring road saved (${cfg.name}).`, true);
-        } else {
-          CITY_AUTO[p].info('Ring road not changed (fewer than 3 points).');
+        if (mode === 'ring') {
+          drawing = null; draft.clearLayers(); el('ringBtn').classList.remove('on');
+          el('ringBtn').textContent = 'Draw Ring Road'; el('ringResetBtn').textContent = 'Reset Ring Road';
         }
-        drawing = null;
+        map.removeLayer(catcher);
+        const was = mode;
+        mode = m;
+        if (was === 'adjust') drawGrid();
+        if (!m) return;
+        if (OD_SEGS.picking) { OD_SEGS.picking = false; odRender(); }
+        if (m === 'center') { el('setGridCenterBtn').textContent = 'Click on map...'; el('setGridCenterBtn').classList.add('on'); catcher.addTo(map); }
+        if (m === 'adjust') {
+          adjustingGrid = true; segmentLayer.addTo(map); drawGrid();
+          el('adjustGridBtn').textContent = 'Done Adjusting'; el('adjustGridBtn').classList.add('on');
+          CITY_AUTO[p].info('Click segments to add them to or remove them from the frame, then Done Adjusting.');
+        }
+        if (m === 'ring') {
+          drawing = []; catcher.addTo(map); drawDraft();
+          el('ringBtn').classList.add('on'); el('ringResetBtn').textContent = 'Cancel Drawing';
+          CITY_AUTO[p].info('Click along the ring road, right-click to undo, then Finish.');
+        }
+      }
+      catcher.on('click', (e) => {
+        if (mode === 'center') {
+          gridCenter = { lat: e.latlng.lat, lng: e.latlng.lng };
+          el('gridCenterDisplay').textContent = `${gridCenter.lat.toFixed(4)}°, ${gridCenter.lng.toFixed(4)}°`;
+          setMode(null);
+          update();
+          refreshFrame(p, 'Grid center changed.', 'geometry', true);
+        } else if (mode === 'ring') { drawing.push(e.latlng); drawDraft(); }
       });
-      function stopDrawing() {
-        map.removeLayer(catcher); draft.clearLayers(); el('ringBtn').classList.remove('on');
-        el('ringBtn').textContent = 'Draw Ring Road';
-        el('ringResetBtn').textContent = 'Reset Ring Road';
+      catcher.on('contextmenu', (e) => { // right-click: undo the last ring-road point
+        L.DomEvent.preventDefault(e.originalEvent);
+        if (mode === 'ring') { drawing.pop(); drawDraft(); }
+      });
+      el('setGridCenterBtn').addEventListener('click', () => setMode(mode === 'center' ? null : 'center'));
+      el('adjustGridBtn').addEventListener('click', () => setMode(mode === 'adjust' ? null : 'adjust'));
+      el('gridLinesBtn').addEventListener('click', () => {
+        showGridLines = !showGridLines;
+        el('gridLinesBtn').textContent = 'Grid Lines: ' + (showGridLines ? 'On' : 'Off');
+        drawGrid();
+      });
+      el('segShowBtn').addEventListener('click', () => {
+        showSegments = !showSegments;
+        el('segShowBtn').textContent = 'Segments: ' + (showSegments ? 'On' : 'Off');
+        drawGrid();
+      });
+      // Reset Segments: drop all corrections by hand. With a frame, the automatic frame returns;
+      // without one, the selection is simply cleared.
+      el('resetSegBtn').addEventListener('click', () => {
+        const n = manualAdd.size + manualRemove.size;
+        manualAdd.clear(); manualRemove.clear();
+        if (frameBuilt) return refreshFrame(p, n ? `${n} correction${n > 1 ? 's' : ''} by hand removed.` : 'Automatic frame restored.', 'criteria');
+        selectedSegments.clear(); segTypes.clear(); drawGrid();
+        CITY_AUTO[p].info('Selected segments cleared.');
+      });
+      el('ringBtn').addEventListener('click', () => {
+        if (mode !== 'ring') return setMode('ring');
+        const pts = drawing;
+        setMode(null);
+        if (pts.length < 3) return CITY_AUTO[p].info('Ring road not changed (fewer than 3 points).');
+        const c = pts.map(ll => [+ll.lng.toFixed(6), +ll.lat.toFixed(6)]);
+        ringGeo = { type: 'FeatureCollection', features: [{ type: 'Feature', properties: { name: cfg.name + ' ring road area' },
+          geometry: { type: 'Polygon', coordinates: [[...c, c[0]]] } }] };
+        try { localStorage.setItem(ringKey, JSON.stringify(ringGeo)); } catch (e) { /* not kept */ }
+        drawRing();
+        refreshFrame(p, `Ring road saved (${cfg.name}).`, 'criteria');
+      });
+      // Adjust Grid Segments: a click adds a segment to or removes it from this city's frame.
+      function typeOf(sid) {
+        const st = sampler.stat(sid);
+        return st && st.density >= FRAME_CFG.minDensity ? 'residential' : 'non-residential';
+      }
+      function toggleManual(sid) {
+        if (selectedSegments.has(sid)) {
+          selectedSegments.delete(sid); segTypes.delete(sid); manualAdd.delete(sid); manualRemove.add(sid);
+        } else {
+          selectedSegments.add(sid); segTypes.set(sid, typeOf(sid)); manualRemove.delete(sid); manualAdd.add(sid);
+        }
+        drawGrid();
+        if (frameBuilt) odRender(); // picks may now resolve to other segments
       }
       // While drawing: cancel the drawing. Otherwise: delete the drawn ring; a saved file ring, if any, applies again.
       el('ringResetBtn').addEventListener('click', () => {
-        if (drawing) { stopDrawing(); drawing = null; return CITY_AUTO[p].info('Drawing cancelled; ring road unchanged.'); }
+        if (mode === 'ring') { setMode(null); return CITY_AUTO[p].info('Drawing cancelled; ring road unchanged.'); }
         try { localStorage.removeItem(ringKey); } catch (e) { /* no storage */ }
         ringGeo = safeGlobal(cfg.ringVar) || null;
         drawRing();
-        refreshFrame(p, ringGeo ? `Ring road reset to the saved file (${cfg.name}).` : `Ring road removed (${cfg.name}).`, true);
+        refreshFrame(p, ringGeo ? `Ring road reset to the saved file (${cfg.name}).` : `Ring road removed (${cfg.name}).`, 'criteria');
       });
       el('ringCopyBtn').addEventListener('click', () => {
         if (!ringGeo) return CITY_AUTO[p].info('No ring road yet: draw one first.');
@@ -1615,11 +1702,12 @@
       const grid = () => ({ circles: +el('circles').value, sectors: +el('sectors').value, scaleKm: +el('scale').value, rotation: +el('rotation').value });
       const sampler = createSampler({
         map, ref: cfg.gridCenter,
-        panes: { routes: id('routes'), markers: id('markers') },
+        panes: { routes: id('sampled'), markers: id('markers') },
         hub: () => gridCenter, grid,
         frameSet: () => selectedSegments,
         resolve: (sid) => resolveSeg(CITY_AUTO[p], sid),
-        segType: (sid) => segTypes.get(sid) || 'manual',
+        showOutlines: () => showPicked,
+        segType: (sid) => segTypes.get(sid) || (selectedSegments.has(sid) ? 'manual' : 'outside frame'),
         cells: () => {
           if (p === 'lj' && typeof LJ_POPULATION_DENSITY !== 'undefined') {
             return LJ_POPULATION_DENSITY.features
@@ -1663,10 +1751,13 @@
         hasRing: () => !!ringGeo,
         setFrame(types) {
           frameBuilt = true;
+          const key = grid().circles + 'x' + grid().sectors;
+          if (key !== countsKey) { manualAdd.clear(); manualRemove.clear(); countsKey = key; }
           segTypes = types;
+          manualRemove.forEach(sid => segTypes.delete(sid));
+          manualAdd.forEach(sid => segTypes.set(sid, typeOf(sid)));
           selectedSegments.clear();
-          types.forEach((t, sid) => selectedSegments.add(sid));
-          frameActive = true;
+          segTypes.forEach((t, sid) => selectedSegments.add(sid));
           drawGrid();
         },
         setScale(km) { el('scale').value = km; el('scale').dispatchEvent(new Event('input')); },
@@ -1678,32 +1769,31 @@
         info(msg) {
           const g = grid(), lab = (sid) => segLabel(sid, g.circles);
           el('autoInfo').textContent = [
-            frameActive ? `Frame: ${selectedSegments.size} of ${g.circles * g.sectors} segments (${[...segTypes.values()].filter(t => t === 'residential').length} residential)` : 'Frame not built yet.',
+            frameBuilt ? `Frame: ${selectedSegments.size} of ${g.circles * g.sectors} segments (${[...segTypes.values()].filter(t => t === 'residential').length} residential` +
+              (manualAdd.size + manualRemove.size ? `, ${manualAdd.size + manualRemove.size} corrected by hand)` : ')') : 'Frame not built yet.',
             `O: ${OD_SEGS.origin === null ? '-' : lab(OD_SEGS.origin)}`,
             `D: ${OD_SEGS.dests.map(lab).join(', ') || '-'}`,
-            msg || (!frameActive ? 'Step 1: set the gates (and ring road), then Build Sampling Frame.'
-              : !OD_SEGS.fixed ? 'Step 2: click the common origin segment, drag the origin within it if needed, then Fix Origin.'
-              : 'Step 3: click destination segments (click again to remove).')
+            msg || (!frameBuilt ? 'Steps 1-2: fit the grid scale, set the gates, then Build Sampling Frame.'
+              : !OD_SEGS.fixed ? 'Step 3: click the common origin segment, drag the origin within it if needed, then Fix Origin.'
+              : !OD_SEGS.destsFixed ? 'Step 4: click destination segments (again to remove), drag points to adjust, then Fix Destinations.'
+              : 'Step 5: copy the O/D pairs. Press 4 to change the destinations.')
           ].join('\n');
         }
       };
 
       CITY_AUTO[p].writeCriteria();
-      // while a grid slider moves, show the dashed grid; on release the frame is rebuilt
+      // while a grid slider moves, picking pauses; on release the frame is rebuilt.
+      // Rings or sectors change what a segment is, so they clear the O/D picks; scale and rotation keep them.
       ['circles', 'sectors', 'scale', 'rotation'].forEach(k => {
-        el(k).addEventListener('input', () => {
-          if (!frameActive) return;
-          frameActive = false; drawGrid();
-          OD_SEGS.picking = false;
-        });
-        el(k).addEventListener('change', () => refreshFrame(p, 'Grid changed.', false, true));
+        el(k).addEventListener('input', () => { if (OD_SEGS.picking) { OD_SEGS.picking = false; odRender(); } });
+        el(k).addEventListener('change', () => refreshFrame(p, 'Grid changed.', k === 'circles' || k === 'sectors' ? 'reset' : 'geometry', true));
       });
-      Object.keys(CRIT).forEach(k => el(k).addEventListener('change', () => refreshFrame(p, 'Criteria changed.', true)));
+      Object.keys(CRIT).forEach(k => el(k).addEventListener('change', () => refreshFrame(p, 'Criteria changed.', 'criteria')));
       el('autoFrameBtn').addEventListener('click', () => {
         Object.keys(CITY_AUTO).forEach(c => document.getElementById(`${c}-autoInfo`).textContent = 'Computing...');
         setTimeout(() => buildFrames(p), 30); // let the text repaint first
       });
-      el('autoFitBtn').addEventListener('click', () => refreshFrame(p, fitGrids()));
+      el('autoFitBtn').addEventListener('click', () => refreshFrame(p, fitGrids(), 'geometry'));
 
       // Picking uses its own clickable segment layer above the thematic layers:
       // density cells, stops and traffic lines open popups and swallow map clicks.
@@ -1736,7 +1826,13 @@
             poly.on('mouseover', () => poly.setStyle({ fillOpacity: 0.2 }));
             poly.on('mouseout', () => poly.setStyle({ fillOpacity: 0 }));
           }
-          poly.on('click', (e) => { L.DomEvent.stopPropagation(e); odPick(sid); });
+          poly.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            const m = odPick(sid, p);
+            if (!m) return;
+            const pop = L.popup({ closeButton: false, autoPan: false, maxWidth: 260, className: 'pick-msg' }).setLatLng(e.latlng).setContent(`<div style="font-size:12px;">${m}</div>`).openOn(map);
+            setTimeout(() => map.closePopup(pop), 3500);
+          });
           pickLayer.addLayer(poly);
         }
       }
@@ -1744,27 +1840,56 @@
       // off and on (e.g. to inspect layer popups underneath).
       CITY_AUTO[p].ui = () => {
         const framed = selectedSegments.size > 0;
+        map.getContainer().classList.toggle('picking', OD_SEGS.picking && framed);
+        if (OD_SEGS.picking && mode) setMode(null);
         el('autoOriginBtn').disabled = !framed || OD_SEGS.fixed;
         el('autoFixBtn').disabled = OD_SEGS.origin === null || OD_SEGS.fixed;
         el('autoFixBtn').innerHTML = OD_SEGS.fixed ? 'Origin Fixed' : 'Fix Origin &rarr; Next';
         el('autoDestBtn').disabled = !OD_SEGS.fixed;
-        el('autoOriginBtn').classList.toggle('on', OD_SEGS.picking && framed && !OD_SEGS.fixed);
-        el('autoDestBtn').classList.toggle('on', OD_SEGS.picking && OD_SEGS.fixed);
+        el('autoFixDestBtn').disabled = !OD_SEGS.fixed || !OD_SEGS.dests.length || OD_SEGS.destsFixed;
+        el('autoFixDestBtn').innerHTML = OD_SEGS.destsFixed ? 'Destinations Fixed' : 'Fix Destinations &rarr; Next';
+        // the step to do now is filled; while picking, its label says so (click it to pause)
+        const now = !frameBuilt ? ['autoFitBtn', 'autoFrameBtn']
+          : OD_SEGS.origin === null ? ['autoOriginBtn']
+          : !OD_SEGS.fixed ? ['autoFixBtn']
+          : !OD_SEGS.dests.length ? ['autoDestBtn']
+          : !OD_SEGS.destsFixed ? ['autoFixDestBtn'] : ['autoCopyBtn'];
+        ['autoFitBtn', 'autoFrameBtn', 'autoOriginBtn', 'autoFixBtn', 'autoDestBtn', 'autoFixDestBtn', 'autoCopyBtn']
+          .forEach(k => el(k).classList.toggle('now', now.includes(k)));
+        const picking = OD_SEGS.picking && framed;
+        el('autoOriginBtn').textContent = picking && !OD_SEGS.fixed ? '3. Picking Origin: Click a Segment' : '3. Pick Common Origin Segment';
+        el('autoDestBtn').textContent = OD_SEGS.destsFixed ? '4. Change Destinations'
+          : picking && OD_SEGS.fixed ? '4. Picking Destinations: Click Segments' : '4. Pick Destination Segments';
         drawPickLayer();
       };
       const togglePicking = () => { OD_SEGS.picking = !OD_SEGS.picking; odRender(); };
       el('autoOriginBtn').addEventListener('click', togglePicking);
-      el('autoDestBtn').addEventListener('click', togglePicking);
+      el('autoDestBtn').addEventListener('click', () => {
+        if (!OD_SEGS.destsFixed) return togglePicking();
+        OD_SEGS.destsFixed = false; OD_SEGS.picking = true; // unlock: add, remove or drag again
+        odRender('Destinations unlocked: add, remove or drag them, then Fix Destinations.');
+      });
+      el('autoFixDestBtn').addEventListener('click', () => {
+        OD_SEGS.destsFixed = true; OD_SEGS.picking = false;
+        odRender('Destinations fixed. Step 5: copy the O/D pairs.');
+      });
       el('autoFixBtn').addEventListener('click', () => {
         OD_SEGS.fixed = true; OD_SEGS.picking = true; // go straight to step 3
         odRender();
       });
       // other map modes switch picking off
-      ['setGridCenterBtn', 'adjustGridBtn'].forEach(b => el(b).addEventListener('click', () => {
-        if (OD_SEGS.picking) { OD_SEGS.picking = false; odRender(); }
-      }));
 
-      el('autoRedrawBtn').addEventListener('click', () => Object.values(CITY_AUTO).forEach(c => c.redraw()));
+      // violet outlines of the picked segments: display only, the O/D pairs stay
+      let showPicked = true;
+      el('autoOutlineBtn').addEventListener('click', () => {
+        showPicked = !showPicked;
+        el('autoOutlineBtn').textContent = 'Picked Segments: ' + (showPicked ? 'On' : 'Off');
+        sampler.render();
+      });
+      el('autoRedrawBtn').addEventListener('click', () => {
+        const done = Object.values(CITY_AUTO).map(c => c.redraw()).every(Boolean);
+        if (!done) CITY_AUTO[p].info('All points are fixed. Press 4. Change Destinations to re-draw them.');
+      });
       el('autoClearBtn').addEventListener('click', () => { odReset(); OD_SEGS.picking = selectedSegments.size > 0; odRender(); });
       CITY_AUTO[p].ui();
 
@@ -1784,7 +1909,7 @@
         console.log(txt);
         if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => {
           el('autoCopyBtn').textContent = 'Copied';
-          setTimeout(() => el('autoCopyBtn').textContent = 'Copy Sampled OD (JSON)', 1200);
+          setTimeout(() => el('autoCopyBtn').textContent = '5. Copy Sampled OD (JSON)', 1200);
         }).catch(() => {});
       });
 
@@ -1806,6 +1931,18 @@
         { lat: 41.409522931575275, lng: 2.1834160690307414 },
         { lat: 41.407152128413905, lng: 2.2119741035461615 },
         { lat: 41.36567409964743, lng: 2.1555097729964245 }
+      ],
+      novOrigin: { lat: 41.40850373452676, lng: 2.205491753425637 },
+      novDestinations: [
+        { lat: 41.439884509733346, lng: 2.1974576287149272 },
+        { lat: 41.44850849113614, lng: 2.1846859916877737 },
+        { lat: 41.423797923412245, lng: 2.179899283627651 },
+        { lat: 41.42694089741012, lng: 2.1383852098277334 },
+        { lat: 41.3862416257098, lng: 2.1702158036387065 }, // #5 hub
+        { lat: 41.407825533397435, lng: 2.1302518059158437 },
+        { lat: 41.38664840596442, lng: 2.1160175488228683 },
+        { lat: 41.37403300091983, lng: 2.124526243704019 },
+        { lat: 41.35018235685346, lng: 2.1393333835685757 }
       ],
       gridCenter: { lat: 41.38771322, lng: 2.16971676 }, // Plaça Catalunya
       transit: {
@@ -1846,6 +1983,18 @@
         { lat: 46.04571771815196, lng: 14.544915398888447 },
         { lat: 46.037201432191495, lng: 14.501756711479654 }
       ],
+      novOrigin: { lat: 46.046172957771304, lng: 14.546774697580975 },
+      novDestinations: [
+        { lat: 46.06746921288774, lng: 14.545100416162828 },
+        { lat: 46.07922905690406, lng: 14.570111110426746 },
+        { lat: 46.07016846976593, lng: 14.521167667131145 },
+        { lat: 46.102907338858536, lng: 14.531367865776351 },
+        { lat: 46.05077428363133, lng: 14.502876460418225 }, // #5 hub
+        { lat: 46.069671685051865, lng: 14.475123096530034 },
+        { lat: 46.04699604203682, lng: 14.47015554265143 },
+        { lat: 46.03508568525009, lng: 14.511942085169455 },
+        { lat: 46.02135154892772, lng: 14.535644271427465 }
+      ],
       gridCenter: { lat: 46.0514099180092, lng: 14.5030494114206 }, // Konzorcij
       transit: {
         linesVar: 'lppLinesData',
@@ -1868,6 +2017,16 @@
       trafficVar: 'ljTrafficPeak',
       trafficLabel: 'Traffic: Tue afternoon peak (20 Oct 2026, 15:31)'
     });
+
+    // Ljubljana legend panel joins the map's bottom-right controls (stacks with the traffic legend)
+    (() => {
+      const lp = document.getElementById('legend-panel');
+      if (!lp) return;
+      lp.classList.add('leaflet-control');
+      lp.style.position = 'static';
+      ljMap.getContainer().querySelector('.leaflet-bottom.leaflet-right').prepend(lp);
+      L.DomEvent.disableClickPropagation(lp);
+    })();
 
     // ==================== TAB SWITCHING ====================
     const maps = { bcn: bcnMap, lj: ljMap };
