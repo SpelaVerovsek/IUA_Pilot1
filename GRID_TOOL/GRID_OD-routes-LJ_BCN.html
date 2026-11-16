@@ -242,6 +242,15 @@
       maxShift: 1,        // sectors a pick may shift in a city where its segment is not eligible
       color: '#6b4f9e'
     };
+    // City extent, shared by both cities. It decides what counts as "the city" for the ring population,
+    // the border gate, the city averages and Fit:
+    // 'border' = the area inside the administrative city border;
+    // 'circle' = the area inside the outer circle of the grid (the border is ignored).
+    const CITY_EXTENT = { v: 'border' };
+    const EXTENT_HINT = {
+      border: 'Ring population, gates and averages use the area inside the city border.',
+      circle: 'Ring population, gates and averages use the area inside the outer circle. The border gate and Fit are off: set the Scale by hand.'
+    };
     const CITY_AUTO = {};                         // per-city samplers, keyed by prefix
     // Shared by both cities: segment ids, whether the origin is fixed, picking on/off.
     // forced: destinations accepted outside the frame; like the origin they use the same segment in every city
@@ -250,8 +259,8 @@
     // Same geometry as drawGrid(): bearing 0 = north, clockwise; segId = sector * circles + ring.
     function segmentOf(lat, lng, c, g) {
       const dy = lat - c.lat, dx = (lng - c.lng) * Math.cos(c.lat * Math.PI / 180);
-      const ring = Math.floor(Math.hypot(dx, dy) * 111 / (g.scaleKm / g.circles));
-      if (ring >= g.circles) return null;
+      const km = Math.hypot(dx, dy) * 111, ring = g.rings.findIndex(r => km < r); // g.rings: outer radius of each ring, km
+      if (ring < 0) return null;
       const bearing = ((Math.atan2(dx, dy) * 180 / Math.PI - g.rotation) % 360 + 360) % 360;
       return Math.floor(bearing / (360 / g.sectors)) * g.circles + ring;
     }
@@ -319,7 +328,8 @@
       }
 
       // border edges near this city only: the Barcelona file also holds two other Barcelonas
-      const nearEdges = () => I.edges.filter(([a, b]) => Math.hypot(a[0], a[1]) < 50000 && Math.hypot(b[0], b[1]) < 50000);
+      let nearC = null;
+      const nearEdges = () => nearC || (nearC = I.edges.filter(([a, b]) => Math.hypot(a[0], a[1]) < 50000 && Math.hypot(b[0], b[1]) < 50000));
       const crossings = (edges, y) => edges.filter(([a, b]) => (a[1] > y) !== (b[1] > y))
         .map(([a, b]) => a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
       function borderArea() {
@@ -334,18 +344,33 @@
         }
         return area; // m2
       }
-      // city mean per m2 inside the border (residents, floor area); computed once per quantity
+      // city mean per m2 (residents, floor area) over the city extent: the border area or the outer circle.
+      // Cached per quantity; the cache is dropped when the extent, the hub or the scale changes.
       const means = new Map();
+      let meansKey = '';
       function cityMean(bins) {
+        const circle = CITY_EXTENT.v === 'circle', hub = ctx.hub(), R = ctx.grid().scaleKm * 1000;
+        const key = circle ? `c|${hub.lat}|${hub.lng}|${R}` : 'b';
+        if (key !== meansKey) { means.clear(); meansKey = key; }
         if (means.has(bins)) return means.get(bins);
-        const near = nearEdges(), rows = new Map();
-        let sum = 0;
-        bins.forEach((v, k) => {
-          const [i, j] = k.split(',').map(Number), x = (i + 0.5) * S;
-          if (!rows.has(j)) rows.set(j, crossings(near, (j + 0.5) * S));
-          if (!near.length || rows.get(j).filter(c => c < x).length % 2) sum += v;
-        });
-        const area = borderArea(), m = area ? sum / area : NaN;
+        let sum = 0, area;
+        if (circle) {
+          const h = toXY(hub.lat, hub.lng);
+          bins.forEach((v, k) => {
+            const [i, j] = k.split(',').map(Number);
+            if (Math.hypot((i + 0.5) * S - h[0], (j + 0.5) * S - h[1]) < R) sum += v;
+          });
+          area = Math.PI * R * R;
+        } else {
+          const near = nearEdges(), rows = new Map();
+          bins.forEach((v, k) => {
+            const [i, j] = k.split(',').map(Number), x = (i + 0.5) * S;
+            if (!rows.has(j)) rows.set(j, crossings(near, (j + 0.5) * S));
+            if (!near.length || rows.get(j).filter(c => c < x).length % 2) sum += v;
+          });
+          area = borderArea();
+        }
+        const m = area ? sum / area : NaN;
         means.set(bins, m);
         return m;
       }
@@ -378,7 +403,7 @@
             const k = i + ',' + j;
             st.n++; st.all.push([x, y]);
             if (xr.filter(v => v < x).length % 2) st.ring++;
-            if (!I.edges.length || xs.filter(v => v < x).length % 2 === 1) {
+            if (CITY_EXTENT.v === 'circle' || !I.edges.length || xs.filter(v => v < x).length % 2 === 1) {
               st.inside++;
               if ((I.bld.get(k) || 0) >= FRAME_CFG.binCoverage * S * S) { st.built++; st.pts.push([x, y]); }
               if (SV.has(k)) st.served++;
@@ -455,6 +480,19 @@
         group, build, render,
         inFrame: (sid) => ctx.frameSet().has(sid),
         borderArea,
+        // [distance from hub (km), residents] for every populated 100 m cell, nearest first;
+        // only cells inside the city border unless ignoreBorder
+        popByDistance(ignoreBorder) {
+          index();
+          const near = nearEdges(), rows = new Map(), hub = ctx.hub(), h = toXY(hub.lat, hub.lng), out = [];
+          I.pop.forEach((v, k) => {
+            const [i, j] = k.split(',').map(Number), x = (i + 0.5) * S, y = (j + 0.5) * S;
+            if (!rows.has(j)) rows.set(j, crossings(near, y));
+            if (ignoreBorder || !near.length || rows.get(j).filter(c => c < x).length % 2) out.push([Math.hypot(x - h[0], y - h[1]) / 1000, v]);
+          });
+          return out.sort((a, b) => a[0] - b[0]);
+        },
+        ready: () => !!I,
         stat(sid) {
           const st = frame.get(sid);
           return st ? { inside: st.inside / st.n, built: st.built / st.inside, served: st.served / st.inside,
@@ -491,7 +529,7 @@
               : { picked: segLabel(pick, circles), segment: segLabel(sid, circles), type: ctx.segType(sid), ...pointFor(sid) };
           };
           return {
-            grid: ctx.grid(), hub: ctx.hub(), originFixed: OD_SEGS.fixed, destinationsFixed: OD_SEGS.destsFixed,
+            grid: ctx.grid(), cityExtent: CITY_EXTENT.v, hub: ctx.hub(), originFixed: OD_SEGS.fixed, destinationsFixed: OD_SEGS.destsFixed,
             origin: OD_SEGS.origin === null ? null : pt(OD_SEGS.origin),
             destinations: OD_SEGS.dests.map((sid, i) => ({ id: `D${i + 1}`, ...pt(sid) }))
           };
@@ -719,12 +757,22 @@
             <div class="val"><span id="bcn-opacity-val">100</span>%</div>
 
             <div class="sec">Grid</div>
+            <label>City extent (both cities):</label>
+            <select id="bcn-extent" autocomplete="off" style="width:100%; font-size:12px; padding:3px; margin-bottom:0.3rem;">
+              <option value="border">City border</option>
+              <option value="circle">Outer circle (border ignored)</option>
+            </select>
+            <div class="val" id="bcn-extentHint"></div>
             <label>Center:</label>
             <button id="bcn-setGridCenterBtn">Click Map to Set Center</button>
             <div class="val">Current: <span id="bcn-gridCenterDisplay">Origin</span></div>
             <label>Circles:</label>
             <input type="range" id="bcn-circles" min="2" max="8" value="3">
             <div class="val"><span id="bcn-circles-val">3</span> rings</div>
+            <label>Ring radii (km, this city):</label>
+            <div class="crit" id="bcn-ringBox"></div>
+            <button id="bcn-ringEqualBtn">Rings: Equal Width</button>
+            <button id="bcn-ringPopBtn">Rings: Equal Population</button>
             <label>Sectors:</label>
             <input type="range" id="bcn-sectors" min="8" max="24" step="2" value="12">
             <div class="val"><span id="bcn-sectors-val">12</span> divisions</div>
@@ -741,7 +789,6 @@
             <button id="bcn-segShowBtn">Segments: On</button>
 
             <div class="sec">Routes</div>
-            <button id="bcn-batchBtn">Batch: June</button>
             <button id="bcn-routeColorBtn">Routes: Black</button>
             <button id="bcn-resetDestinationsBtn">Reset All (Origin + Routes)</button>
 
@@ -794,12 +841,22 @@
             <div class="val"><span id="lj-opacity-val">100</span>%</div>
 
             <div class="sec">Grid</div>
+            <label>City extent (both cities):</label>
+            <select id="lj-extent" autocomplete="off" style="width:100%; font-size:12px; padding:3px; margin-bottom:0.3rem;">
+              <option value="border">City border</option>
+              <option value="circle">Outer circle (border ignored)</option>
+            </select>
+            <div class="val" id="lj-extentHint"></div>
             <label>Center:</label>
             <button id="lj-setGridCenterBtn">Click Map to Set Center</button>
             <div class="val">Current: <span id="lj-gridCenterDisplay">Origin</span></div>
             <label>Circles:</label>
             <input type="range" id="lj-circles" min="2" max="8" value="3">
             <div class="val"><span id="lj-circles-val">3</span> rings</div>
+            <label>Ring radii (km, this city):</label>
+            <div class="crit" id="lj-ringBox"></div>
+            <button id="lj-ringEqualBtn">Rings: Equal Width</button>
+            <button id="lj-ringPopBtn">Rings: Equal Population</button>
             <label>Sectors:</label>
             <input type="range" id="lj-sectors" min="8" max="24" step="2" value="12">
             <div class="val"><span id="lj-sectors-val">12</span> divisions</div>
@@ -816,7 +873,6 @@
             <button id="lj-segShowBtn">Segments: On</button>
 
             <div class="sec">Routes</div>
-            <button id="lj-batchBtn">Batch: June</button>
             <button id="lj-routeColorBtn">Routes: Black</button>
             <button id="lj-resetDestinationsBtn">Reset All (Origin + Routes)</button>
 
@@ -874,17 +930,10 @@
       const id = (name) => `${p}-${name}`;
       const el = (name) => document.getElementById(id(name));
 
-      // Route batches: June (original) and November (new). Each keeps its own edits and reset copy.
-      const copyB = (o, d) => ({ origin: { ...o }, dests: d.map(x => ({ ...x })) });
-      const batches = {
-        june: { ...copyB(cfg.origin, cfg.destinations), reset: copyB(cfg.origin, cfg.destinations) },
-        nov: { ...copyB(cfg.novOrigin, cfg.novDestinations), reset: copyB(cfg.novOrigin, cfg.novDestinations) }
-      };
-      const NOV_COLOR = '#1f6fd1';
-      let batchMode = 'june'; // june | nov | both
-      const shownBatches = () => batchMode === 'both' ? ['june', 'nov'] : [batchMode];
-      const batchColor = (k) => batchMode === 'both' && k === 'nov' ? NOV_COLOR : routeColor;
-      const origin = batches.june.origin;
+      const origin = { lat: cfg.origin.lat, lng: cfg.origin.lng };
+      const originalOrigin = { ...origin };
+      const destinations = cfg.destinations.map(d => ({ ...d }));
+      const originalDestinations = destinations.map(d => ({ ...d }));
 
       // ---- Map + basemaps ----
       const map = L.map(id('map')).setView([origin.lat, origin.lng], 13);
@@ -1331,6 +1380,14 @@
       // Corrections by hand (Adjust Grid Segments) survive rebuilds; cleared when rings or sectors change.
       const manualAdd = new Set(), manualRemove = new Set();
       let countsKey = null;
+      // Ring radii: equal fractions of the scale by default; ringFrac holds adjusted fractions (per city).
+      // Fractions, so the rings keep their proportions when the scale changes.
+      let ringFrac = null;
+      function ringRadii() {
+        const n = +el('circles').value, sc = +el('scale').value;
+        const fr = ringFrac && ringFrac.length === n ? ringFrac : Array.from({ length: n }, (_, i) => (i + 1) / n);
+        return fr.map(x => x * sc);
+      }
       let segTypes = new Map(); // sid -> 'residential' | 'non-residential'
       const FRAME_STYLE = {
         'residential': { color: '#1e8449', fillColor: '#1e8449', fillOpacity: 0.3 },
@@ -1341,7 +1398,7 @@
       function segmentPoints(sector, ring) {
         const circles = +el('circles').value, sectors = +el('sectors').value;
         const scaleKm = +el('scale').value, rotation = +el('rotation').value;
-        const r1 = (scaleKm / circles) * ring / 111, r2 = (scaleKm / circles) * (ring + 1) / 111;
+        const rr = ringRadii(), r1 = ring === 0 ? 0 : rr[ring - 1] / 111, r2 = rr[ring] / 111;
         const a1 = (360 / sectors) * sector + rotation, a2 = (360 / sectors) * (sector + 1) + rotation;
         const at = (r, a) => ({
           lat: gridCenter.lat + r * Math.cos(a * Math.PI / 180),
@@ -1365,7 +1422,7 @@
         // Draw concentric circles
         for (let i = 1; i <= circles && showGridLines; i++) {
           L.circle(gridCenter, {
-            radius: (scaleKm / circles) * i * 1000,
+            radius: ringRadii()[i - 1] * 1000,
             fill: false, color: '#222', weight: 1, dashArray: '4,4', pane: id('grid'), interactive: false
           }).addTo(gridGroup);
         }
@@ -1426,13 +1483,10 @@
       function drawRoutes() {
         routeGroup.clearLayers();
         if (!routeColor) return;   // routes switched off
-        shownBatches().forEach(k => {
-          const b = batches[k], col = batchColor(k);
-          b.dests.forEach(dest => {
-            // White casing under a dark line: stays readable over the red density cells
-            L.polyline([b.origin, dest], { color: '#ffffff', weight: 5, opacity: 0.9, pane: id('routes'), interactive: false }).addTo(routeGroup);
-            L.polyline([b.origin, dest], { color: col, weight: 2.5, opacity: 1, pane: id('routes') }).addTo(routeGroup);
-          });
+        destinations.forEach(dest => {
+          // White casing under a dark line: stays readable over the red density cells
+          L.polyline([origin, dest], { color: '#ffffff', weight: 5, opacity: 0.9, pane: id('routes'), interactive: false }).addTo(routeGroup);
+          L.polyline([origin, dest], { color: routeColor, weight: 2.5, opacity: 1, pane: id('routes') }).addTo(routeGroup);
         });
       }
 
@@ -1440,34 +1494,31 @@
         markerGroup.clearLayers();
         if (!routeColor) return;   // routes switched off
 
-        shownBatches().forEach(k => {
-          const b = batches[k], col = batchColor(k);
-          b.dests.forEach((dest, idx) => {
-            const icon = L.divIcon({
-              html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;background:${col};color:white;border-radius:50%;font-weight:bold;font-size:9px;border:1px solid white;box-shadow:0 2px 3px rgba(0,0,0,0.3);">${idx + 1}</div>`,
-              iconSize: [16, 16], iconAnchor: [8, 8], className: 'marker-icon', popupAnchor: [0, -10]
-            });
-            const marker = L.marker(dest, { icon, pane: id('markers'), draggable: true }).addTo(markerGroup);
-            marker.on('drag', () => {
-              const pos = marker.getLatLng();
-              dest.lat = pos.lat;
-              dest.lng = pos.lng;
-              drawRoutes();
-            });
+        destinations.forEach((dest, idx) => {
+          const icon = L.divIcon({
+            html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;background:${routeColor};color:white;border-radius:50%;font-weight:bold;font-size:9px;border:1px solid white;box-shadow:0 2px 3px rgba(0,0,0,0.3);">${idx + 1}</div>`,
+            iconSize: [16, 16], iconAnchor: [8, 8], className: 'marker-icon', popupAnchor: [0, -10]
           });
-
-          const originIcon = L.divIcon({
-            html: `<div style="width:8px;height:8px;background:${col};border-radius:50%;border:1px solid white;box-shadow:0 1px 2px rgba(0,0,0,0.3);"></div>`,
-            iconSize: [8, 8], iconAnchor: [4, 4], className: 'origin-icon', popupAnchor: [0, -5]
-          });
-          const originMarker = L.marker(b.origin, { icon: originIcon, pane: id('markers'), draggable: true }).addTo(markerGroup);
-          originMarker.on('drag', () => {
-            const pos = originMarker.getLatLng();
-            b.origin.lat = pos.lat;
-            b.origin.lng = pos.lng;
+          const marker = L.marker(dest, { icon, pane: id('markers'), draggable: true }).addTo(markerGroup);
+          marker.on('drag', () => {
+            const pos = marker.getLatLng();
+            destinations[idx].lat = pos.lat;
+            destinations[idx].lng = pos.lng;
             drawRoutes();
-            drawGrid();
           });
+        });
+
+        const originIcon = L.divIcon({
+          html: `<div style="width:8px;height:8px;background:${routeColor};border-radius:50%;border:1px solid white;box-shadow:0 1px 2px rgba(0,0,0,0.3);"></div>`,
+          iconSize: [8, 8], iconAnchor: [4, 4], className: 'origin-icon', popupAnchor: [0, -5]
+        });
+        const originMarker = L.marker(origin, { icon: originIcon, pane: id('markers'), draggable: true }).addTo(markerGroup);
+        originMarker.on('drag', () => {
+          const pos = originMarker.getLatLng();
+          origin.lat = pos.lat;
+          origin.lng = pos.lng;
+          drawRoutes();
+          drawGrid();
         });
       }
 
@@ -1500,20 +1551,13 @@
       });
 
       el('resetDestinationsBtn').addEventListener('click', () => {
-        shownBatches().forEach(k => {
-          const b = batches[k];
-          Object.assign(b.origin, b.reset.origin);
-          b.dests.forEach((d, i) => Object.assign(d, b.reset.dests[i]));
-        });
+        origin.lat = originalOrigin.lat;
+        origin.lng = originalOrigin.lng;
+        for (let i = 0; i < destinations.length; i++) {
+          destinations[i].lat = originalDestinations[i].lat;
+          destinations[i].lng = originalDestinations[i].lng;
+        }
         update();
-      });
-
-      const batchLabels = { june: 'Batch: June', nov: 'Batch: November', both: 'Batch: June + November (blue)' };
-      el('batchBtn').addEventListener('click', () => {
-        batchMode = { june: 'nov', nov: 'both', both: 'june' }[batchMode];
-        el('batchBtn').textContent = batchLabels[batchMode];
-        drawRoutes();
-        drawMarkers();
       });
 
       // ---- Mode toggle ----
@@ -1699,7 +1743,7 @@
       });
 
       // ---- Segment sampling (separate layer; manual origin/routes untouched) ----
-      const grid = () => ({ circles: +el('circles').value, sectors: +el('sectors').value, scaleKm: +el('scale').value, rotation: +el('rotation').value });
+      const grid = () => ({ circles: +el('circles').value, sectors: +el('sectors').value, scaleKm: +el('scale').value, rotation: +el('rotation').value, rings: ringRadii() });
       const sampler = createSampler({
         map, ref: cfg.gridCenter,
         panes: { routes: id('sampled'), markers: id('markers') },
@@ -1759,6 +1803,7 @@
           selectedSegments.clear();
           segTypes.forEach((t, sid) => selectedSegments.add(sid));
           drawGrid();
+          renderRings();
         },
         setScale(km) { el('scale').value = km; el('scale').dispatchEvent(new Event('input')); },
         setCounts(c, s) {
@@ -1782,6 +1827,77 @@
       };
 
       CITY_AUTO[p].writeCriteria();
+
+      // ---- Ring radii: inputs per ring; the last ring ends at the scale ----
+      function renderRings() {
+        const rr = ringRadii(), n = rr.length;
+        // share of the city's residents per ring (only once the data index exists, to keep loading fast)
+        let share = null;
+        if (sampler.ready()) {
+          const pd = CITY_EXTENT.v === 'circle' ? sampler.popByDistance(true).filter(x => x[0] < rr[n - 1]) : sampler.popByDistance();
+          const tot = pd.reduce((a, x) => a + x[1], 0);
+          share = rr.map((r, i) => pd.filter(x => x[0] < r && x[0] >= (i ? rr[i - 1] : 0)).reduce((a, x) => a + x[1], 0) / tot);
+        }
+        const beyond = share && CITY_EXTENT.v === 'border' ? Math.round((1 - share.reduce((a, x) => a + x, 0)) * 100) : null;
+        el('ringBox').innerHTML = rr.map((r, i) =>
+          `<span>R${i + 1}${share ? ` <span style="color:#999">${Math.round(share[i] * 100)}% of residents</span>` : ''}</span>` +
+          `<input type="number" autocomplete="off" data-ring="${i}" step="0.1" min="0.1" value="${r.toFixed(1)}"${i === n - 1 ? ' disabled title="outer ring = Scale"' : ''}>`).join('') +
+          (beyond !== null ? `<span style="color:#999">Beyond outer circle: ${beyond}% of residents</span><span></span>` : '');
+        el('ringBox').querySelectorAll('input:not([disabled])').forEach(inp => inp.addEventListener('change', () => {
+          const i = +inp.dataset.ring, cur = ringRadii(), sc = +el('scale').value;
+          // keep the radii increasing
+          const v = Math.min(Math.max(parseFloat(inp.value) || cur[i], (i ? cur[i - 1] : 0) + 0.1), cur[i + 1] - 0.1);
+          cur[i] = v;
+          setRings(cur.map(x => x / sc), 'Ring radii changed.');
+        }));
+      }
+      function setRings(fractions, msg) {
+        ringFrac = fractions;
+        update(); renderRings();
+        refreshFrame(p, msg, 'geometry', true);
+      }
+      el('ringEqualBtn').addEventListener('click', () => setRings(null, 'Rings set to equal width.'));
+      el('ringPopBtn').addEventListener('click', () => {
+        // each ring holds the same share (1/n) of the base population (see CITY_EXTENT); the outer ring ends at the Scale
+        const n = +el('circles').value, sc = +el('scale').value;
+        const all = sampler.popByDistance(CITY_EXTENT.v === 'circle'), pd = all.filter(x => x[0] < sc);
+        const tot = (CITY_EXTENT.v === 'circle' ? pd : all).reduce((a, x) => a + x[1], 0);
+        if (!tot || !pd.length) return CITY_AUTO[p].info('No population data inside the grid.');
+        const fr = []; let cum = 0, k = 1;
+        pd.forEach(([d, v]) => { cum += v; while (k < n && cum >= tot * k / n && d / sc < 0.98) { fr.push(Math.max(d, 0.1) / sc); k++; } });
+        // a share not reached inside the outer circle (city-border base, small Scale): split the rest evenly
+        const short = fr.length < n - 1;
+        while (fr.length < n - 1) { const last = fr.length ? fr[fr.length - 1] : 0; fr.push(last + (1 - last) / (n - fr.length)); }
+        setRings([...fr, 1], 'Rings set to equal population.' + (short ? ' The outer circle holds too few residents for equal shares; enlarge the Scale.' : ''));
+      });
+      CITY_AUTO[p].applyExtent = () => {
+        const circle = CITY_EXTENT.v === 'circle';
+        el('extent').value = CITY_EXTENT.v;
+        el('extentHint').textContent = EXTENT_HINT[CITY_EXTENT.v];
+        el('critInside').disabled = circle;
+        el('autoFitBtn').disabled = circle;
+        el('autoFitBtn').title = el('critInside').title = circle ? 'Not used with the outer circle as city extent' : '';
+      };
+      CITY_AUTO[p].applyExtent();
+      el('extent').addEventListener('change', () => {
+        CITY_EXTENT.v = el('extent').value;
+        const cs = Object.values(CITY_AUTO);
+        cs.forEach(c => { c.applyExtent(); c.renderRings(); });
+        const msg = `City extent: ${CITY_EXTENT.v === 'circle' ? 'outer circle' : 'city border'}.`;
+        if (cs.some(c => c.frameBuilt())) refreshFrame(p, msg, 'criteria'); else odRender(msg);
+      });
+      ['circles', 'scale'].forEach(k => el(k).addEventListener('input', renderRings));
+      renderRings();
+      CITY_AUTO[p].renderRings = renderRings;
+
+      // ---- Rings and sectors are shared: a change here appears in the other city at once ----
+      ['circles', 'sectors'].forEach(k => el(k).addEventListener('input', (e) => {
+        if (!e.isTrusted) return; // only real user input is mirrored
+        Object.keys(CITY_AUTO).filter(c => c !== p).forEach(c => {
+          const other = document.getElementById(`${c}-${k}`);
+          if (other.value !== el(k).value) { other.value = el(k).value; other.dispatchEvent(new Event('input')); }
+        });
+      }));
       // while a grid slider moves, picking pauses; on release the frame is rebuilt.
       // Rings or sectors change what a segment is, so they clear the O/D picks; scale and rotation keep them.
       ['circles', 'sectors', 'scale', 'rotation'].forEach(k => {
@@ -1821,7 +1937,7 @@
               (Object.values(CITY_AUTO).some(c => c.inFrame(sid)) && r !== null ? `<br>a pick here uses ${lab(r)}` : '') + others, { sticky: true });
           } else {
             poly.bindTooltip(`<b>${lab(sid)}</b> ${segTypes.get(sid) || 'manual'}` + (st ?
-              `<br>Gates: within border ${pct(st.inside)}, built intensity ${pct(st.floor)}` + (isNaN(st.ring) ? '' : `, within ring road ${pct(st.ring)}`) +
+              `<br>Gates: ${CITY_EXTENT.v === 'circle' ? '' : `within border ${pct(st.inside)}, `}built intensity ${pct(st.floor)}` + (isNaN(st.ring) ? '' : `, within ring road ${pct(st.ring)}`) +
               `<br>Type: population density ${pct(st.density)} of city average<br>Orientation: near PT ${pct(st.served)}` : '') + others, { sticky: true });
             poly.on('mouseover', () => poly.setStyle({ fillOpacity: 0.2 }));
             poly.on('mouseout', () => poly.setStyle({ fillOpacity: 0 }));
@@ -1849,7 +1965,7 @@
         el('autoFixDestBtn').disabled = !OD_SEGS.fixed || !OD_SEGS.dests.length || OD_SEGS.destsFixed;
         el('autoFixDestBtn').innerHTML = OD_SEGS.destsFixed ? 'Destinations Fixed' : 'Fix Destinations &rarr; Next';
         // the step to do now is filled; while picking, its label says so (click it to pause)
-        const now = !frameBuilt ? ['autoFitBtn', 'autoFrameBtn']
+        const now = !frameBuilt ? (CITY_EXTENT.v === 'circle' ? ['autoFrameBtn'] : ['autoFitBtn', 'autoFrameBtn'])
           : OD_SEGS.origin === null ? ['autoOriginBtn']
           : !OD_SEGS.fixed ? ['autoFixBtn']
           : !OD_SEGS.dests.length ? ['autoDestBtn']
@@ -1932,18 +2048,6 @@
         { lat: 41.407152128413905, lng: 2.2119741035461615 },
         { lat: 41.36567409964743, lng: 2.1555097729964245 }
       ],
-      novOrigin: { lat: 41.40850373452676, lng: 2.205491753425637 },
-      novDestinations: [
-        { lat: 41.439884509733346, lng: 2.1974576287149272 },
-        { lat: 41.44850849113614, lng: 2.1846859916877737 },
-        { lat: 41.423797923412245, lng: 2.179899283627651 },
-        { lat: 41.42694089741012, lng: 2.1383852098277334 },
-        { lat: 41.3862416257098, lng: 2.1702158036387065 }, // #5 hub
-        { lat: 41.407825533397435, lng: 2.1302518059158437 },
-        { lat: 41.38664840596442, lng: 2.1160175488228683 },
-        { lat: 41.37403300091983, lng: 2.124526243704019 },
-        { lat: 41.35018235685346, lng: 2.1393333835685757 }
-      ],
       gridCenter: { lat: 41.38771322, lng: 2.16971676 }, // Plaça Catalunya
       transit: {
         linesVar: 'metroLinesData',
@@ -1982,18 +2086,6 @@
         { lat: 46.062136342590065, lng: 14.546195523662151 },
         { lat: 46.04571771815196, lng: 14.544915398888447 },
         { lat: 46.037201432191495, lng: 14.501756711479654 }
-      ],
-      novOrigin: { lat: 46.046172957771304, lng: 14.546774697580975 },
-      novDestinations: [
-        { lat: 46.06746921288774, lng: 14.545100416162828 },
-        { lat: 46.07922905690406, lng: 14.570111110426746 },
-        { lat: 46.07016846976593, lng: 14.521167667131145 },
-        { lat: 46.102907338858536, lng: 14.531367865776351 },
-        { lat: 46.05077428363133, lng: 14.502876460418225 }, // #5 hub
-        { lat: 46.069671685051865, lng: 14.475123096530034 },
-        { lat: 46.04699604203682, lng: 14.47015554265143 },
-        { lat: 46.03508568525009, lng: 14.511942085169455 },
-        { lat: 46.02135154892772, lng: 14.535644271427465 }
       ],
       gridCenter: { lat: 46.0514099180092, lng: 14.5030494114206 }, // Konzorcij
       transit: {
