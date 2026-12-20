@@ -221,8 +221,8 @@
     // 'circle' = the area inside the outer circle of the grid (the border is ignored).
     const CITY_EXTENT = { v: 'circle' }; // v8.1: sampling frame = outer circle, municipal border ignored (border stays a reference layer)
     const EXTENT_HINT = {
-      border: 'Frame = area inside the city border.',
-      circle: 'Frame = outer circle; border gate and Fit off.'
+      border: 'Frame = inside the city border; outside is dimmed and gets no points.',
+      circle: 'Frame = the whole outer circle; the city border is ignored.'
     };
     const CITY_AUTO = {};                         // per-city samplers, keyed by prefix
     // Shared by both cities: segment ids, whether the origin is fixed, picking on/off.
@@ -246,7 +246,11 @@
       const dy = lat - c.lat, dx = (lng - c.lng) * Math.cos(c.lat * Math.PI / 180);
       const km = Math.hypot(dx, dy) * 111, ring = g.rings.findIndex(r => km < r); // g.rings: outer radius of each ring, km
       if (ring < 0) return null;
-      const bearing = Math.atan2(dx, dy) * 180 / Math.PI;
+      const bearing = Math.atan2(dx, dy) * 180 / Math.PI, w = 360 / g.sectors;
+      if (g.gap && mod360(bearing - g.gap[0]) < mod360(g.gap[1] - g.gap[0])) { // inside the excluded arc
+        const o = mod360(arcT(g.rotation, g.gap)) % w;
+        if (Math.min(o, w - o) < 1e-6) return null; // the gap lies between two sectors: excluded
+      }
       const t = mod360(arcT(bearing, g.gap) - arcT(g.rotation, g.gap));
       return Math.min(Math.floor(t / (360 / g.sectors)), g.sectors - 1) * g.circles + ring;
     }
@@ -754,19 +758,19 @@
             <div class="grp"><div class="grp-t">Presets</div>
               <div style="display:flex; gap:4px;"><button id="bcn-startGridBtn">Starting Grid</button><button id="bcn-studyGridBtn" class="study">Study Settings (BCN, LJ)</button></div>
             </div>
+            <div class="grp"><div class="grp-t">Center (hub)</div>
+              <button id="bcn-setGridCenterBtn" class="onmap">Set Center</button>
+              <div class="val">Current: <span id="bcn-gridCenterDisplay">Origin</span></div>
+            </div>
             <div class="grp"><div class="grp-t">Sampling frame</div>
               <label>City extent (both cities):</label>
               <select id="bcn-extent" autocomplete="off" style="width:100%; font-size:12px; padding:3px; margin-bottom:0.3rem;">
-                <option value="border">City border</option>
+                <option value="border">City border (outside dimmed)</option>
                 <option value="circle">Outer circle (border ignored)</option>
               </select>
               <div class="val" id="bcn-extentHint"></div>
               <button id="bcn-autoFrameBtn" class="step">1. Build Sampling Frame</button>
               <div class="val">Shows the eligible segments. Once built, it updates by itself as you change the grid, the gates or the ring road below.</div>
-            </div>
-            <div class="grp"><div class="grp-t">Center (hub)</div>
-              <button id="bcn-setGridCenterBtn" class="onmap">Set Center</button>
-              <div class="val">Current: <span id="bcn-gridCenterDisplay">Origin</span></div>
             </div>
             <div class="grp"><div class="grp-t">Distance bands</div>
               <label>Number of bands:</label>
@@ -804,10 +808,7 @@
               <button id="bcn-resetSegBtn">Reset Segments</button>
             </div>
 
-            <div class="sec">Routes</div>
-            <button id="bcn-resetDestinationsBtn">Reset All (Origin + Routes)</button>
-
-            <div class="sec">Sampling</div>
+            <div class="sec">Segment rules</div>
             <label>Eligibility gates</label>
             <div class="crit">
               <span>Within city border &ge; %</span><input type="number" autocomplete="off" id="bcn-critInside" min="0" max="100" step="5">
@@ -823,6 +824,7 @@
             </div>
             <div class="val">Others are non-residential</div>
             <div class="val"><span class="sw" style="background:#1e8449"></span>residential&nbsp;&nbsp; <span class="sw" style="background:#4a90c2"></span>non-residential</div>
+            <div class="sec">Sampling (origin, destinations)</div>
             <button id="bcn-autoOriginBtn" class="step onmap">2. Pick Common Origin Segment</button>
             <button id="bcn-autoFixBtn" class="step">Fix Origin &rarr; Next</button>
             <button id="bcn-autoDestBtn" class="step onmap">3. Pick Destination Segments</button>
@@ -833,6 +835,9 @@
             <button id="bcn-autoViewBtn">Show: Manual + Sampled</button>
             <button id="bcn-autoCopyBtn" class="step">4. Copy Sampled OD (JSON)</button>
             <div class="val" id="bcn-autoInfo" style="white-space:pre-line;">Set the grid and the gates, then 1. Build Sampling Frame.</div>
+
+            <div class="sec">Study routes (June batch)</div>
+            <button id="bcn-resetDestinationsBtn" title="The black routes can be dragged; this puts them back">Reset All (Origin + Routes)</button>
 
             <div class="loading-note" id="bcn-loadingStatus">Loading data...</div>
           </div>
@@ -858,19 +863,19 @@
             <div class="grp"><div class="grp-t">Presets</div>
               <div style="display:flex; gap:4px;"><button id="lj-startGridBtn">Starting Grid</button><button id="lj-studyGridBtn" class="study">Study Settings (BCN, LJ)</button></div>
             </div>
+            <div class="grp"><div class="grp-t">Center (hub)</div>
+              <button id="lj-setGridCenterBtn" class="onmap">Set Center</button>
+              <div class="val">Current: <span id="lj-gridCenterDisplay">Origin</span></div>
+            </div>
             <div class="grp"><div class="grp-t">Sampling frame</div>
               <label>City extent (both cities):</label>
               <select id="lj-extent" autocomplete="off" style="width:100%; font-size:12px; padding:3px; margin-bottom:0.3rem;">
-                <option value="border">City border</option>
+                <option value="border">City border (outside dimmed)</option>
                 <option value="circle">Outer circle (border ignored)</option>
               </select>
               <div class="val" id="lj-extentHint"></div>
               <button id="lj-autoFrameBtn" class="step">1. Build Sampling Frame</button>
               <div class="val">Shows the eligible segments. Once built, it updates by itself as you change the grid, the gates or the ring road below.</div>
-            </div>
-            <div class="grp"><div class="grp-t">Center (hub)</div>
-              <button id="lj-setGridCenterBtn" class="onmap">Set Center</button>
-              <div class="val">Current: <span id="lj-gridCenterDisplay">Origin</span></div>
             </div>
             <div class="grp"><div class="grp-t">Distance bands</div>
               <label>Number of bands:</label>
@@ -908,10 +913,7 @@
               <button id="lj-resetSegBtn">Reset Segments</button>
             </div>
 
-            <div class="sec">Routes</div>
-            <button id="lj-resetDestinationsBtn">Reset All (Origin + Routes)</button>
-
-            <div class="sec">Sampling</div>
+            <div class="sec">Segment rules</div>
             <label>Eligibility gates</label>
             <div class="crit">
               <span>Within city border &ge; %</span><input type="number" autocomplete="off" id="lj-critInside" min="0" max="100" step="5">
@@ -927,6 +929,7 @@
             </div>
             <div class="val">Others are non-residential</div>
             <div class="val"><span class="sw" style="background:#1e8449"></span>residential&nbsp;&nbsp; <span class="sw" style="background:#4a90c2"></span>non-residential</div>
+            <div class="sec">Sampling (origin, destinations)</div>
             <button id="lj-autoOriginBtn" class="step onmap">2. Pick Common Origin Segment</button>
             <button id="lj-autoFixBtn" class="step">Fix Origin &rarr; Next</button>
             <button id="lj-autoDestBtn" class="step onmap">3. Pick Destination Segments</button>
@@ -937,6 +940,9 @@
             <button id="lj-autoViewBtn">Show: Manual + Sampled</button>
             <button id="lj-autoCopyBtn" class="step">4. Copy Sampled OD (JSON)</button>
             <div class="val" id="lj-autoInfo" style="white-space:pre-line;">Set the grid and the gates, then 1. Build Sampling Frame.</div>
+
+            <div class="sec">Study routes (June batch)</div>
+            <button id="lj-resetDestinationsBtn" title="The black routes can be dragged; this puts them back">Reset All (Origin + Routes)</button>
 
             <div class="loading-note" id="lj-loadingStatus">Loading data...</div>
           </div>
@@ -1454,8 +1460,9 @@
         const circles = +el('circles').value, sectors = +el('sectors').value;
         const scaleKm = +el('scale').value, rotation = +el('rotation').value;
         const rr = ringRadii(), r1 = ring === 0 ? 0 : rr[ring - 1] / 111, r2 = rr[ring] / 111;
-        const gap = cityGap(), t1 = arcT(rotation, gap) + (360 / sectors) * sector;
-        const a1 = arcB(t1, gap), a2 = a1 + (mod360(arcB(t1 + 360 / sectors, gap) - a1) || 360); // clockwise; across the gap if it lies inside
+        const gap = cityGap(), w = 360 / sectors, T1 = mod360(arcT(rotation, gap) + w * sector);
+        // clockwise; a sector spans the gap only if the gap lies inside it (T crosses the arc end), not when the gap is on its edge
+        const a1 = arcB(T1, gap), a2 = a1 + w * gapSpan(gap) / 360 + (T1 + w > 360 + 1e-6 ? 360 - gapSpan(gap) : 0);
         const at = (r, a) => ({
           lat: gridCenter.lat + r * Math.cos(a * Math.PI / 180),
           lng: gridCenter.lng + r / Math.cos(gridCenter.lat * Math.PI / 180) * Math.sin(a * Math.PI / 180)
@@ -1986,8 +1993,20 @@
         while (fr.length < n - 1) { const last = fr.length ? fr[fr.length - 1] : 0; fr.push(last + (1 - last) / (n - fr.length)); }
         setRings([...fr, 1], 'Rings set to equal population.' + (short ? ' The outer circle holds too few residents for equal shares; enlarge the outer circle.' : ''));
       });
+      // City border as frame: everything outside the border is dimmed, so the frame on the map matches the rule.
+      map.createPane(id('veil')).style.zIndex = 407;
+      const veil = (() => {
+        if (!boundaryGeo) return null;
+        const c = cfg.gridCenter, near = (r) => Math.abs(r[0][1] - c.lat) < 0.5 && Math.abs(r[0][0] - c.lng) < 0.5;
+        const holes = [];
+        (boundaryGeo.features || [boundaryGeo]).forEach(f => f.geometry && f.geometry.type !== 'Point' &&
+          lines(f.geometry.coordinates, []).filter(near).forEach(r => holes.push(r.map(q => [q[1], q[0]]))));
+        const box = [[c.lat - 0.5, c.lng - 0.7], [c.lat - 0.5, c.lng + 0.7], [c.lat + 0.5, c.lng + 0.7], [c.lat + 0.5, c.lng - 0.7]];
+        return L.polygon([box, ...holes], { pane: id('veil'), stroke: false, fillColor: '#fff', fillOpacity: 0.6, fillRule: 'evenodd', interactive: false });
+      })();
       CITY_AUTO[p].applyExtent = () => {
         const circle = CITY_EXTENT.v === 'circle';
+        if (veil) { if (circle) veil.remove(); else veil.addTo(map); }
         el('extent').value = CITY_EXTENT.v;
         el('extentHint').textContent = EXTENT_HINT[CITY_EXTENT.v];
         el('critInside').disabled = circle;
@@ -2046,15 +2065,17 @@
             const r = resolveSeg(c, sid);
             return r === sid ? '' : `<br>${c.name}: ${whyOut(c, sid)}, ` + (r === null ? 'no eligible neighbour, cannot be picked' : `uses ${lab(r)}`);
           }).join('');
+          // the segment's values, shown for every segment (eligible or not)
+          const stats = (typed) => !st ? '' : (!typed ? '' : // excluded: the reason already gives the failed gate
+            `<br>Gates: ${CITY_EXTENT.v === 'circle' ? '' : `within border ${pct(st.inside)}, `}built intensity ${pct(st.floor)}` + (isNaN(st.ring) ? '' : `, within ring road ${pct(st.ring)}`)) +
+            `<br>${typed ? 'Type: p' : 'P'}opulation density ${pct(st.density)} of city average<br>Orientation: near PT ${pct(st.served)}`;
           if (!me.inFrame(sid)) {
             // outside this city's frame: invisible, the tooltip explains
             const r = resolveSeg(me, sid);
-            poly.bindTooltip(`<b>${lab(sid)}</b> not eligible here: ${whyOut(me, sid)}` +
+            poly.bindTooltip(`<b>${lab(sid)}</b> not eligible here: ${whyOut(me, sid)}` + stats(false) +
               (Object.values(CITY_AUTO).some(c => c.inFrame(sid)) && r !== null ? `<br>a pick here uses ${lab(r)}` : '') + others, { sticky: true });
           } else {
-            poly.bindTooltip(`<b>${lab(sid)}</b> ${segTypes.get(sid) || 'manual'}` + (st ?
-              `<br>Gates: ${CITY_EXTENT.v === 'circle' ? '' : `within border ${pct(st.inside)}, `}built intensity ${pct(st.floor)}` + (isNaN(st.ring) ? '' : `, within ring road ${pct(st.ring)}`) +
-              `<br>Type: population density ${pct(st.density)} of city average<br>Orientation: near PT ${pct(st.served)}` : '') + others, { sticky: true });
+            poly.bindTooltip(`<b>${lab(sid)}</b> ${segTypes.get(sid) || 'manual'}` + stats(true) + others, { sticky: true });
             poly.on('mouseover', () => poly.setStyle({ fillOpacity: 0.2 }));
             poly.on('mouseout', () => poly.setStyle({ fillOpacity: 0 }));
           }
@@ -2261,6 +2282,7 @@
 
         // Leaflet needs to recompute size after being unhidden.
         requestAnimationFrame(() => {
+          if (!maps[tab]) return; // the guide has no map
           maps[tab].invalidateSize();
           if (!fitted[tab]) fitGrid(tab);
           updateLegend(); // Update legend when switching tabs
