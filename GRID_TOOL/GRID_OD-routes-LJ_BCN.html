@@ -622,7 +622,7 @@
         return say(`Origin: ${lab(sid)}.` + (out.length ? ` Outside the sampling frame in ${out.join(' and ')}.` : ''));
       }
       if (sid === OD_SEGS.origin) return say(`${lab(sid)} is the origin segment.`);
-      if (OD_SEGS.destsFixed) return say('Destinations are fixed. Press 4. Change Destinations to edit them.');
+      if (OD_SEGS.destsFixed) return say('Destinations are fixed. Press 3. Change Destinations to edit them.');
       const dIdx = OD_SEGS.dests.indexOf(sid);
       if (dIdx >= 0) { // second click on a destination removes it
         OD_SEGS.dests.splice(dIdx, 1);
@@ -761,6 +761,8 @@
                 <option value="circle">Outer circle (border ignored)</option>
               </select>
               <div class="val" id="bcn-extentHint"></div>
+              <button id="bcn-autoFrameBtn" class="step">1. Build Sampling Frame</button>
+              <div class="val">Shows the eligible segments. Once built, it updates by itself as you change the grid, the gates or the ring road below.</div>
             </div>
             <div class="grp"><div class="grp-t">Center (hub)</div>
               <button id="bcn-setGridCenterBtn" class="onmap">Set Center</button>
@@ -773,7 +775,7 @@
               <label>Frame radius (outer circle, km):</label>
               <input type="range" id="bcn-scale" min="2" max="20" step="0.1" value="9.1" autocomplete="off">
               <div class="val"><span id="bcn-scale-val">9.1</span> km</div>
-              <button id="bcn-autoFitBtn" class="step">1. Frame = city area</button>
+              <button id="bcn-autoFitBtn" title="Frame radius = radius of a circle with the same area as the city inside its border">Frame radius = equal-area circle of city</button>
               <label>Ring radii (km, this city):</label>
               <div class="crit" id="bcn-ringBox"></div>
               <div style="display:flex; gap:4px;"><button id="bcn-ringEqualBtn">Equal width</button><button id="bcn-ringPopBtn">Equal population</button></div>
@@ -821,18 +823,16 @@
             </div>
             <div class="val">Others are non-residential</div>
             <div class="val"><span class="sw" style="background:#1e8449"></span>residential&nbsp;&nbsp; <span class="sw" style="background:#4a90c2"></span>non-residential</div>
-            <button id="bcn-autoFrameBtn" class="step">2. Build Sampling Frame</button>
-            <div class="val">The frame also updates by itself when you change the gates, the ring road or the grid.</div>
-            <button id="bcn-autoOriginBtn" class="step onmap">3. Pick Common Origin Segment</button>
+            <button id="bcn-autoOriginBtn" class="step onmap">2. Pick Common Origin Segment</button>
             <button id="bcn-autoFixBtn" class="step">Fix Origin &rarr; Next</button>
-            <button id="bcn-autoDestBtn" class="step onmap">4. Pick Destination Segments</button>
+            <button id="bcn-autoDestBtn" class="step onmap">3. Pick Destination Segments</button>
             <button id="bcn-autoFixDestBtn" class="step">Fix Destinations &rarr; Next</button>
             <button id="bcn-autoRedrawBtn">Re-draw Random Points</button>
             <button id="bcn-autoOutlineBtn">Picked Segments: On</button>
             <button id="bcn-autoClearBtn">Clear O/D Pairs</button>
             <button id="bcn-autoViewBtn">Show: Manual + Sampled</button>
-            <button id="bcn-autoCopyBtn" class="step">5. Copy Sampled OD (JSON)</button>
-            <div class="val" id="bcn-autoInfo" style="white-space:pre-line;">Steps 1-2: set the frame, set the gates, then Build Sampling Frame.</div>
+            <button id="bcn-autoCopyBtn" class="step">4. Copy Sampled OD (JSON)</button>
+            <div class="val" id="bcn-autoInfo" style="white-space:pre-line;">Set the grid and the gates, then 1. Build Sampling Frame.</div>
 
             <div class="loading-note" id="bcn-loadingStatus">Loading data...</div>
           </div>
@@ -865,6 +865,8 @@
                 <option value="circle">Outer circle (border ignored)</option>
               </select>
               <div class="val" id="lj-extentHint"></div>
+              <button id="lj-autoFrameBtn" class="step">1. Build Sampling Frame</button>
+              <div class="val">Shows the eligible segments. Once built, it updates by itself as you change the grid, the gates or the ring road below.</div>
             </div>
             <div class="grp"><div class="grp-t">Center (hub)</div>
               <button id="lj-setGridCenterBtn" class="onmap">Set Center</button>
@@ -877,7 +879,7 @@
               <label>Frame radius (outer circle, km):</label>
               <input type="range" id="lj-scale" min="2" max="20" step="0.1" value="10.7" autocomplete="off">
               <div class="val"><span id="lj-scale-val">10.7</span> km</div>
-              <button id="lj-autoFitBtn" class="step">1. Frame = city area</button>
+              <button id="lj-autoFitBtn" title="Frame radius = radius of a circle with the same area as the city inside its border">Frame radius = equal-area circle of city</button>
               <label>Ring radii (km, this city):</label>
               <div class="crit" id="lj-ringBox"></div>
               <div style="display:flex; gap:4px;"><button id="lj-ringEqualBtn">Equal width</button><button id="lj-ringPopBtn">Equal population</button></div>
@@ -925,18 +927,16 @@
             </div>
             <div class="val">Others are non-residential</div>
             <div class="val"><span class="sw" style="background:#1e8449"></span>residential&nbsp;&nbsp; <span class="sw" style="background:#4a90c2"></span>non-residential</div>
-            <button id="lj-autoFrameBtn" class="step">2. Build Sampling Frame</button>
-            <div class="val">The frame also updates by itself when you change the gates, the ring road or the grid.</div>
-            <button id="lj-autoOriginBtn" class="step onmap">3. Pick Common Origin Segment</button>
+            <button id="lj-autoOriginBtn" class="step onmap">2. Pick Common Origin Segment</button>
             <button id="lj-autoFixBtn" class="step">Fix Origin &rarr; Next</button>
-            <button id="lj-autoDestBtn" class="step onmap">4. Pick Destination Segments</button>
+            <button id="lj-autoDestBtn" class="step onmap">3. Pick Destination Segments</button>
             <button id="lj-autoFixDestBtn" class="step">Fix Destinations &rarr; Next</button>
             <button id="lj-autoRedrawBtn">Re-draw Random Points</button>
             <button id="lj-autoOutlineBtn">Picked Segments: On</button>
             <button id="lj-autoClearBtn">Clear O/D Pairs</button>
             <button id="lj-autoViewBtn">Show: Manual + Sampled</button>
-            <button id="lj-autoCopyBtn" class="step">5. Copy Sampled OD (JSON)</button>
-            <div class="val" id="lj-autoInfo" style="white-space:pre-line;">Steps 1-2: set the frame, set the gates, then Build Sampling Frame.</div>
+            <button id="lj-autoCopyBtn" class="step">4. Copy Sampled OD (JSON)</button>
+            <div class="val" id="lj-autoInfo" style="white-space:pre-line;">Set the grid and the gates, then 1. Build Sampling Frame.</div>
 
             <div class="loading-note" id="lj-loadingStatus">Loading data...</div>
           </div>
@@ -1879,10 +1879,10 @@
               (manualAdd.size + manualRemove.size ? `, ${manualAdd.size + manualRemove.size} corrected by hand)` : ')') : 'Frame not built yet.',
             `O: ${OD_SEGS.origin === null ? '-' : lab(OD_SEGS.origin)}`,
             `D: ${OD_SEGS.dests.map(lab).join(', ') || '-'}`,
-            msg || (!frameBuilt ? 'Steps 1-2: set the frame, set the gates, then Build Sampling Frame.'
-              : !OD_SEGS.fixed ? 'Step 3: click the common origin segment, drag the origin within it if needed, then Fix Origin.'
-              : !OD_SEGS.destsFixed ? 'Step 4: click destination segments (again to remove), drag points to adjust, then Fix Destinations.'
-              : 'Step 5: copy the O/D pairs. Press 4 to change the destinations.')
+            msg || (!frameBuilt ? 'Set the grid and the gates, then 1. Build Sampling Frame.'
+              : !OD_SEGS.fixed ? 'Step 2: click the common origin segment, drag the origin within it if needed, then Fix Origin.'
+              : !OD_SEGS.destsFixed ? 'Step 3: click destination segments (again to remove), drag points to adjust, then Fix Destinations.'
+              : 'Step 4: copy the O/D pairs. Press 3 to change the destinations.')
           ].join('\n');
         }
       };
@@ -1929,6 +1929,7 @@
         update(); renderRings();
       };
       // settings used in the study = the values this page opens with
+      CITY_AUTO[p].hubDefault = cfg.gridCenter;
       CITY_AUTO[p].studyGrid = () => ({ center: cfg.gridCenter, sectors: +el('sectors').defaultValue, circles: +el('circles').defaultValue,
         scale: +el('scale').defaultValue, rotation: +el('rotation').defaultValue,
         gap: [+el('gapFrom').defaultValue, +el('gapTo').defaultValue], ringFrac: cfg.ringFrac || null });
@@ -1951,8 +1952,8 @@
       };
       el('startGridBtn').addEventListener('click', () => {
         CITY_EXTENT.v = 'border'; // starting grid: sampling frame on the city border
-        Object.values(CITY_AUTO).forEach(c => { c.applyGrid({ sectors: 12, circles: 3, rotation: 0, gap: null, ringFrac: null }); c.applyExtent(); c.renderRings(); });
-        gridDone('Starting grid: 12 sectors, 3 equal-width bands, no rotation, no excluded arc, sampling frame on the city border (both cities).');
+        Object.values(CITY_AUTO).forEach(c => { c.applyGrid({ center: c.hubDefault, sectors: 12, circles: 3, scale: 10, rotation: 0, gap: null, ringFrac: null }); c.applyExtent(); c.renderRings(); });
+        gridDone('Starting grid: 12 sectors, 3 equal-width bands, frame radius 10 km, no rotation, no excluded arc, sampling frame on the city border (both cities).');
       });
       el('studyGridBtn').addEventListener('click', () => {
         CITY_EXTENT.v = 'circle';
@@ -2080,7 +2081,7 @@
         el('autoFixDestBtn').disabled = !OD_SEGS.fixed || !OD_SEGS.dests.length || OD_SEGS.destsFixed;
         el('autoFixDestBtn').innerHTML = OD_SEGS.destsFixed ? 'Destinations Fixed' : 'Fix Destinations &rarr; Next';
         // the step to do now is filled; while picking, its label says so (click it to pause)
-        const now = !frameBuilt ? (CITY_EXTENT.v === 'circle' ? ['autoFrameBtn'] : ['autoFitBtn', 'autoFrameBtn'])
+        const now = !frameBuilt ? ['autoFrameBtn']
           : OD_SEGS.origin === null ? ['autoOriginBtn']
           : !OD_SEGS.fixed ? ['autoFixBtn']
           : !OD_SEGS.dests.length ? ['autoDestBtn']
@@ -2088,9 +2089,9 @@
         ['autoFitBtn', 'autoFrameBtn', 'autoOriginBtn', 'autoFixBtn', 'autoDestBtn', 'autoFixDestBtn', 'autoCopyBtn']
           .forEach(k => el(k).classList.toggle('now', now.includes(k)));
         const picking = OD_SEGS.picking && framed;
-        el('autoOriginBtn').textContent = picking && !OD_SEGS.fixed ? '3. Picking Origin: Click a Segment' : '3. Pick Common Origin Segment';
-        el('autoDestBtn').textContent = OD_SEGS.destsFixed ? '4. Change Destinations'
-          : picking && OD_SEGS.fixed ? '4. Picking Destinations: Click Segments' : '4. Pick Destination Segments';
+        el('autoOriginBtn').textContent = picking && !OD_SEGS.fixed ? '2. Picking Origin: Click a Segment' : '2. Pick Common Origin Segment';
+        el('autoDestBtn').textContent = OD_SEGS.destsFixed ? '3. Change Destinations'
+          : picking && OD_SEGS.fixed ? '3. Picking Destinations: Click Segments' : '3. Pick Destination Segments';
         drawPickLayer();
       };
       const togglePicking = () => { OD_SEGS.picking = !OD_SEGS.picking; odRender(); };
@@ -2102,7 +2103,7 @@
       });
       el('autoFixDestBtn').addEventListener('click', () => {
         OD_SEGS.destsFixed = true; OD_SEGS.picking = false;
-        odRender('Destinations fixed. Step 5: copy the O/D pairs.');
+        odRender('Destinations fixed. Step 4: copy the O/D pairs.');
       });
       el('autoFixBtn').addEventListener('click', () => {
         OD_SEGS.fixed = true; OD_SEGS.picking = true; // go straight to step 3
@@ -2119,7 +2120,7 @@
       });
       el('autoRedrawBtn').addEventListener('click', () => {
         const done = Object.values(CITY_AUTO).map(c => c.redraw()).every(Boolean);
-        if (!done) CITY_AUTO[p].info('All points are fixed. Press 4. Change Destinations to re-draw them.');
+        if (!done) CITY_AUTO[p].info('All points are fixed. Press 3. Change Destinations to re-draw them.');
       });
       el('autoClearBtn').addEventListener('click', () => { odReset(); OD_SEGS.picking = selectedSegments.size > 0; odRender(); });
       CITY_AUTO[p].ui();
@@ -2140,7 +2141,7 @@
         console.log(txt);
         if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => {
           el('autoCopyBtn').textContent = 'Copied';
-          setTimeout(() => el('autoCopyBtn').textContent = '5. Copy Sampled OD (JSON)', 1200);
+          setTimeout(() => el('autoCopyBtn').textContent = '4. Copy Sampled OD (JSON)', 1200);
         }).catch(() => {});
       });
 
