@@ -3,12 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>OD Routes v2 demo</title>
+  <title>OD Routes v8.3</title>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.0/proj4.min.js"></script>
-  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyA60-TwM30jWZjKlFcrxEajuQ_DfF7Iubw"></script>
-  <script src="https://cdn.jsdelivr.net/npm/leaflet.gridlayer.googlemutant@0.16.0/dist/Leaflet.GoogleMutant.js"></script>
   <!-- Data files. Script tags bypass the CORS rule that blocks fetch() on file://. -->
   <script src="linies_metro.js"></script>
   <script src="estacions.js"></script>
@@ -30,31 +28,6 @@
     // ============================================================================
     // ALL LAYER THRESHOLDS & COLORS DEFINED HERE (Population, Youth, Elderly)
     // ============================================================================
-    const GOOGLE_LIGHT_STYLE=[
-  {elementType:'geometry',stylers:[{color:'#eceae2'}]},
-  {elementType:'labels.icon',stylers:[{visibility:'off'}]},
-  {elementType:'labels.text.fill',stylers:[{color:'#6e6e66'}]},
-  {elementType:'labels.text.stroke',stylers:[{color:'#ffffff'},{weight:2.5}]},
-  {featureType:'administrative.land_parcel',stylers:[{visibility:'off'}]},
-  {featureType:'administrative.neighborhood',stylers:[{visibility:'off'}]},
-  {featureType:'poi',stylers:[{visibility:'off'}]},
-  {featureType:'poi.park',elementType:'geometry',stylers:[{color:'#c9dcc0'}]},
-  {featureType:'landscape.natural',elementType:'geometry',stylers:[{color:'#d7e4cc'}]},
-  {featureType:'landscape.natural.landcover',elementType:'geometry',stylers:[{color:'#cfdfc4'}]},
-  {featureType:'landscape.natural.terrain',elementType:'geometry',stylers:[{color:'#d7e4cc'}]},
-  {featureType:'poi.attraction',elementType:'geometry',stylers:[{color:'#c9dcc0'},{visibility:'on'}]},
-  {featureType:'poi.sports_complex',elementType:'geometry',stylers:[{color:'#c9dcc0'},{visibility:'on'}]},
-  {featureType:'road',elementType:'geometry',stylers:[{color:'#ffffff'}]},
-  {featureType:'road',elementType:'geometry.stroke',stylers:[{color:'#d3d1c6'}]},
-  {featureType:'road.arterial',elementType:'labels.text.fill',stylers:[{color:'#8f8d80'}]},
-  {featureType:'road.highway',elementType:'geometry',stylers:[{color:'#e9e6d9'}]},
-  {featureType:'road.highway',elementType:'geometry.stroke',stylers:[{color:'#c9c6b4'}]},
-  {featureType:'road.highway',elementType:'labels.text.fill',stylers:[{color:'#8a8570'}]},
-  {featureType:'road.local',elementType:'labels',stylers:[{visibility:'off'}]},
-  {featureType:'transit',stylers:[{visibility:'off'}]},
-  {featureType:'water',elementType:'geometry',stylers:[{color:'#c7d3dc'}]},
-  {featureType:'water',elementType:'labels.text.fill',stylers:[{color:'#7c8ba6'}]},
-];
 
     window.ageLayersConfig = {
       // Population Density thresholds and colors
@@ -246,10 +219,10 @@
     // the border gate, the city averages and Fit:
     // 'border' = the area inside the administrative city border;
     // 'circle' = the area inside the outer circle of the grid (the border is ignored).
-    const CITY_EXTENT = { v: 'border' };
+    const CITY_EXTENT = { v: 'circle' }; // v8.1: sampling frame = outer circle, municipal border ignored (border stays a reference layer)
     const EXTENT_HINT = {
-      border: 'Ring population, gates and averages use the area inside the city border.',
-      circle: 'Ring population, gates and averages use the area inside the outer circle. The border gate and Fit are off: set the Scale by hand.'
+      border: 'Frame = area inside the city border.',
+      circle: 'Frame = outer circle; border gate and Fit off.'
     };
     const CITY_AUTO = {};                         // per-city samplers, keyed by prefix
     // Shared by both cities: segment ids, whether the origin is fixed, picking on/off.
@@ -257,12 +230,25 @@
     const OD_SEGS = { origin: null, fixed: false, dests: [], destsFixed: false, forced: new Set(), picking: false };
 
     // Same geometry as drawGrid(): bearing 0 = north, clockwise; segId = sector * circles + ring.
+    // Angular frame. gap = [from, to]: an excluded arc (e.g. the sea), clockwise in degrees from north, or null.
+    // Sectors divide the remaining arc equally; arcT maps a bearing to a position 0-360 on that arc
+    // (bearings inside the gap collapse onto the point where it is skipped), arcB maps back.
+    const mod360 = (x) => ((x % 360) + 360) % 360;
+    const gapSpan = (gap) => gap ? 360 - mod360(gap[1] - gap[0]) : 360;
+    function arcT(b, gap) {
+      if (!gap) return mod360(b);
+      const span = gapSpan(gap), t = Math.min(mod360(b - gap[1]), span);
+      return mod360(t * 360 / span);
+    }
+    const arcB = (t, gap) => gap ? mod360(gap[1] + mod360(t) * gapSpan(gap) / 360) : mod360(t);
+    // g.rotation: bearing where sector 1 starts
     function segmentOf(lat, lng, c, g) {
       const dy = lat - c.lat, dx = (lng - c.lng) * Math.cos(c.lat * Math.PI / 180);
       const km = Math.hypot(dx, dy) * 111, ring = g.rings.findIndex(r => km < r); // g.rings: outer radius of each ring, km
       if (ring < 0) return null;
-      const bearing = ((Math.atan2(dx, dy) * 180 / Math.PI - g.rotation) % 360 + 360) % 360;
-      return Math.floor(bearing / (360 / g.sectors)) * g.circles + ring;
+      const bearing = Math.atan2(dx, dy) * 180 / Math.PI;
+      const t = mod360(arcT(bearing, g.gap) - arcT(g.rotation, g.gap));
+      return Math.min(Math.floor(t / (360 / g.sectors)), g.sectors - 1) * g.circles + ring;
     }
     const segLabel = (sid, circles) => `S${Math.floor(sid / circles) + 1}R${sid % circles + 1}`;
 
@@ -566,7 +552,7 @@
     }
     // Relative grids: each city's outer circle = radius of a circle with the city's border area.
     function fitGrids() {
-      return 'Scale = equivalent radius of border area: ' + Object.values(CITY_AUTO).map(c => {
+      return 'Frame = circle with the same area as the city inside its border: ' + Object.values(CITY_AUTO).map(c => {
         const a = c.borderArea();
         if (!a) return `${c.name}: no border data`;
         const km = Math.round(Math.sqrt(a / Math.PI) / 100) / 10;
@@ -704,6 +690,13 @@
     button:disabled, button:disabled:hover { opacity: 0.4; cursor: default; box-shadow: none; transform: none; }
     button.step:disabled, button.step:disabled:hover { background: #fff; }
     .sidebar .sec { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #d9534f; border-top: 1px solid #eee; padding-top: 0.6rem; margin: 0.9rem 0 0.2rem; }
+    .grp { border: 1.5px solid #9dbad6; border-radius: 4px; padding: 3px 6px 0; margin: 0 0 6px; }
+    .grp-t { font-size: 11px; font-weight: 600; color: #3f6f9c; text-transform: uppercase; letter-spacing: 0.04em; margin: 0 0 3px; }
+    button.onmap::before { content: '\1F4CD  '; }
+    button.onmap::after { content: ' (on map)'; font-weight: 400; opacity: 0.8; }
+    .sub { border-top: 1px dashed #d5dadf; margin-top: 4px; padding-top: 4px; }
+    button.study { background: #e3f0fb; border-color: #9cc3e6; color: #1a4f7a; }
+    button.study:hover { background: #d3e7f8; }
     .sidebar .val { font-size: 12px; color: #999; margin-bottom: 0.6rem; }
     .sidebar .crit { display: grid; grid-template-columns: 1fr 56px; gap: 3px 6px; align-items: center; font-size: 12px; color: #666; margin: 0.2rem 0 0.5rem; }
     .sidebar .crit input { margin: 0; padding: 2px 4px; text-align: right; }
@@ -747,7 +740,6 @@
       <div id="panel-bcn" class="tab-panel active">
         <div class="container">
           <div class="sidebar">
-            <h1>Barcelona OD Routes <span style="font-size:11px; font-weight:500; color:#999;">v2 demo</span></h1>
 
             <div class="sec">Display</div>
             <label>Display mode:</label>
@@ -755,41 +747,62 @@
             <label>Map opacity:</label>
             <input type="range" id="bcn-mapOpacity" min="0.2" max="1" step="0.1" value="1">
             <div class="val"><span id="bcn-opacity-val">100</span>%</div>
+            <button id="bcn-routeColorBtn">Routes: Black</button>
+            <div style="display:flex; gap:4px;"><button id="bcn-gridLinesBtn">Grid Lines: On</button><button id="bcn-segShowBtn">Segments: On</button></div>
 
             <div class="sec">Grid</div>
-            <label>City extent (both cities):</label>
-            <select id="bcn-extent" autocomplete="off" style="width:100%; font-size:12px; padding:3px; margin-bottom:0.3rem;">
-              <option value="border">City border</option>
-              <option value="circle">Outer circle (border ignored)</option>
-            </select>
-            <div class="val" id="bcn-extentHint"></div>
-            <label>Center:</label>
-            <button id="bcn-setGridCenterBtn">Click Map to Set Center</button>
-            <div class="val">Current: <span id="bcn-gridCenterDisplay">Origin</span></div>
-            <label>Circles:</label>
-            <input type="range" id="bcn-circles" min="2" max="8" value="3">
-            <div class="val"><span id="bcn-circles-val">3</span> rings</div>
-            <label>Ring radii (km, this city):</label>
-            <div class="crit" id="bcn-ringBox"></div>
-            <button id="bcn-ringEqualBtn">Rings: Equal Width</button>
-            <button id="bcn-ringPopBtn">Rings: Equal Population</button>
-            <label>Sectors:</label>
-            <input type="range" id="bcn-sectors" min="8" max="24" step="2" value="12">
-            <div class="val"><span id="bcn-sectors-val">12</span> divisions</div>
-            <label>Scale (km):</label>
-            <input type="range" id="bcn-scale" min="2" max="20" step="0.1" value="10">
-            <div class="val"><span id="bcn-scale-val">10</span> km</div>
-            <button id="bcn-autoFitBtn" class="step">1. Fit Scale to City Size</button>
-            <label>Rotation:</label>
-            <input type="range" id="bcn-rotation" min="0" max="360" value="0">
-            <div class="val"><span id="bcn-rotation-val">0</span>°</div>
-            <button id="bcn-adjustGridBtn">Adjust Grid Segments</button>
-            <button id="bcn-resetSegBtn">Reset Segments</button>
-            <button id="bcn-gridLinesBtn">Grid Lines: On</button>
-            <button id="bcn-segShowBtn">Segments: On</button>
+            <div class="grp"><div class="grp-t">Presets</div>
+              <div style="display:flex; gap:4px;"><button id="bcn-startGridBtn">Starting Grid</button><button id="bcn-studyGridBtn" class="study">Study Settings (BCN, LJ)</button></div>
+            </div>
+            <div class="grp"><div class="grp-t">Sampling frame</div>
+              <label>City extent (both cities):</label>
+              <select id="bcn-extent" autocomplete="off" style="width:100%; font-size:12px; padding:3px; margin-bottom:0.3rem;">
+                <option value="border">City border</option>
+                <option value="circle">Outer circle (border ignored)</option>
+              </select>
+              <div class="val" id="bcn-extentHint"></div>
+            </div>
+            <div class="grp"><div class="grp-t">Center (hub)</div>
+              <button id="bcn-setGridCenterBtn" class="onmap">Set Center</button>
+              <div class="val">Current: <span id="bcn-gridCenterDisplay">Origin</span></div>
+            </div>
+            <div class="grp"><div class="grp-t">Distance bands</div>
+              <label>Number of bands:</label>
+              <input type="range" id="bcn-circles" min="2" max="8" value="2" autocomplete="off">
+              <div class="val"><span id="bcn-circles-val">2</span> rings</div>
+              <label>Frame radius (outer circle, km):</label>
+              <input type="range" id="bcn-scale" min="2" max="20" step="0.1" value="9.1" autocomplete="off">
+              <div class="val"><span id="bcn-scale-val">9.1</span> km</div>
+              <button id="bcn-autoFitBtn" class="step">1. Frame = city area</button>
+              <label>Ring radii (km, this city):</label>
+              <div class="crit" id="bcn-ringBox"></div>
+              <div style="display:flex; gap:4px;"><button id="bcn-ringEqualBtn">Equal width</button><button id="bcn-ringPopBtn">Equal population</button></div>
+              <div class="sub"><label>From rules (both cities):</label>
+              <div class="crit">
+                <span>Outer circle: % of main PT stops</span><input type="number" id="bcn-ruleOuter" min="50" max="100" step="1" value="95" autocomplete="off">
+                <span>Inner band: % of residents within it</span><input type="number" id="bcn-ruleInner" min="10" max="95" step="1" value="75" autocomplete="off">
+              </div>
+                            <button id="bcn-rulesBtn">Apply rules</button></div>
+            </div>
+            <div class="grp"><div class="grp-t">Sectors</div>
+              <label>Number of sectors:</label>
+              <input type="range" id="bcn-sectors" min="3" max="24" step="1" value="9" autocomplete="off">
+              <div class="val"><span id="bcn-sectors-val">9</span> divisions, <span id="bcn-secWidth"></span></div>
+              <label>Rotation:</label>
+              <input type="range" id="bcn-rotation" min="0" max="360" step="0.01" value="185.23" autocomplete="off">
+              <div class="val">Sector 1 starts at <span id="bcn-rotation-val">185.23</span>°</div>
+              <label>Excluded arc (e.g. sea), from / to °:</label>
+              <div class="crit">
+                <span>From (equal values = none)</span><input type="number" id="bcn-gapFrom" min="0" max="360" step="0.01" value="95.23" autocomplete="off">
+                <span>To</span><input type="number" id="bcn-gapTo" min="0" max="360" step="0.01" value="185.23" autocomplete="off">
+              </div>
+            </div>
+            <div class="grp"><div class="grp-t">Segments</div>
+              <button id="bcn-adjustGridBtn" class="onmap">Adjust Grid Segments</button>
+              <button id="bcn-resetSegBtn">Reset Segments</button>
+            </div>
 
             <div class="sec">Routes</div>
-            <button id="bcn-routeColorBtn">Routes: Black</button>
             <button id="bcn-resetDestinationsBtn">Reset All (Origin + Routes)</button>
 
             <div class="sec">Sampling</div>
@@ -799,7 +812,7 @@
               <span>Built intensity &ge; % of city average</span><input type="number" autocomplete="off" id="bcn-critFloor" min="0" max="500" step="5">
               <span>Within ring road &ge; %</span><input type="number" autocomplete="off" id="bcn-critRing" min="0" max="100" step="5" title="0 = off">
             </div>
-            <button id="bcn-ringBtn">Draw Ring Road</button>
+            <button id="bcn-ringBtn" class="onmap">Draw Ring Road</button>
             <button id="bcn-ringResetBtn">Reset Ring Road</button>
             <button id="bcn-ringCopyBtn">Copy Ring Road as File</button>
             <label>Residential segments</label>
@@ -810,16 +823,16 @@
             <div class="val"><span class="sw" style="background:#1e8449"></span>residential&nbsp;&nbsp; <span class="sw" style="background:#4a90c2"></span>non-residential</div>
             <button id="bcn-autoFrameBtn" class="step">2. Build Sampling Frame</button>
             <div class="val">The frame also updates by itself when you change the gates, the ring road or the grid.</div>
-            <button id="bcn-autoOriginBtn" class="step">3. Pick Common Origin Segment</button>
+            <button id="bcn-autoOriginBtn" class="step onmap">3. Pick Common Origin Segment</button>
             <button id="bcn-autoFixBtn" class="step">Fix Origin &rarr; Next</button>
-            <button id="bcn-autoDestBtn" class="step">4. Pick Destination Segments</button>
+            <button id="bcn-autoDestBtn" class="step onmap">4. Pick Destination Segments</button>
             <button id="bcn-autoFixDestBtn" class="step">Fix Destinations &rarr; Next</button>
             <button id="bcn-autoRedrawBtn">Re-draw Random Points</button>
             <button id="bcn-autoOutlineBtn">Picked Segments: On</button>
             <button id="bcn-autoClearBtn">Clear O/D Pairs</button>
             <button id="bcn-autoViewBtn">Show: Manual + Sampled</button>
             <button id="bcn-autoCopyBtn" class="step">5. Copy Sampled OD (JSON)</button>
-            <div class="val" id="bcn-autoInfo" style="white-space:pre-line;">Steps 1-2: fit the grid scale, set the gates, then Build Sampling Frame.</div>
+            <div class="val" id="bcn-autoInfo" style="white-space:pre-line;">Steps 1-2: set the frame, set the gates, then Build Sampling Frame.</div>
 
             <div class="loading-note" id="bcn-loadingStatus">Loading data...</div>
           </div>
@@ -831,7 +844,6 @@
       <div id="panel-lj" class="tab-panel">
         <div class="container">
           <div class="sidebar">
-            <h1>Ljubljana OD Routes <span style="font-size:11px; font-weight:500; color:#999;">v2 demo</span></h1>
 
             <div class="sec">Display</div>
             <label>Display mode:</label>
@@ -839,41 +851,62 @@
             <label>Map opacity:</label>
             <input type="range" id="lj-mapOpacity" min="0.2" max="1" step="0.1" value="1">
             <div class="val"><span id="lj-opacity-val">100</span>%</div>
+            <button id="lj-routeColorBtn">Routes: Black</button>
+            <div style="display:flex; gap:4px;"><button id="lj-gridLinesBtn">Grid Lines: On</button><button id="lj-segShowBtn">Segments: On</button></div>
 
             <div class="sec">Grid</div>
-            <label>City extent (both cities):</label>
-            <select id="lj-extent" autocomplete="off" style="width:100%; font-size:12px; padding:3px; margin-bottom:0.3rem;">
-              <option value="border">City border</option>
-              <option value="circle">Outer circle (border ignored)</option>
-            </select>
-            <div class="val" id="lj-extentHint"></div>
-            <label>Center:</label>
-            <button id="lj-setGridCenterBtn">Click Map to Set Center</button>
-            <div class="val">Current: <span id="lj-gridCenterDisplay">Origin</span></div>
-            <label>Circles:</label>
-            <input type="range" id="lj-circles" min="2" max="8" value="3">
-            <div class="val"><span id="lj-circles-val">3</span> rings</div>
-            <label>Ring radii (km, this city):</label>
-            <div class="crit" id="lj-ringBox"></div>
-            <button id="lj-ringEqualBtn">Rings: Equal Width</button>
-            <button id="lj-ringPopBtn">Rings: Equal Population</button>
-            <label>Sectors:</label>
-            <input type="range" id="lj-sectors" min="8" max="24" step="2" value="12">
-            <div class="val"><span id="lj-sectors-val">12</span> divisions</div>
-            <label>Scale (km):</label>
-            <input type="range" id="lj-scale" min="2" max="20" step="0.1" value="10">
-            <div class="val"><span id="lj-scale-val">10</span> km</div>
-            <button id="lj-autoFitBtn" class="step">1. Fit Scale to City Size</button>
-            <label>Rotation:</label>
-            <input type="range" id="lj-rotation" min="0" max="360" value="0">
-            <div class="val"><span id="lj-rotation-val">0</span>°</div>
-            <button id="lj-adjustGridBtn">Adjust Grid Segments</button>
-            <button id="lj-resetSegBtn">Reset Segments</button>
-            <button id="lj-gridLinesBtn">Grid Lines: On</button>
-            <button id="lj-segShowBtn">Segments: On</button>
+            <div class="grp"><div class="grp-t">Presets</div>
+              <div style="display:flex; gap:4px;"><button id="lj-startGridBtn">Starting Grid</button><button id="lj-studyGridBtn" class="study">Study Settings (BCN, LJ)</button></div>
+            </div>
+            <div class="grp"><div class="grp-t">Sampling frame</div>
+              <label>City extent (both cities):</label>
+              <select id="lj-extent" autocomplete="off" style="width:100%; font-size:12px; padding:3px; margin-bottom:0.3rem;">
+                <option value="border">City border</option>
+                <option value="circle">Outer circle (border ignored)</option>
+              </select>
+              <div class="val" id="lj-extentHint"></div>
+            </div>
+            <div class="grp"><div class="grp-t">Center (hub)</div>
+              <button id="lj-setGridCenterBtn" class="onmap">Set Center</button>
+              <div class="val">Current: <span id="lj-gridCenterDisplay">Origin</span></div>
+            </div>
+            <div class="grp"><div class="grp-t">Distance bands</div>
+              <label>Number of bands:</label>
+              <input type="range" id="lj-circles" min="2" max="8" value="2" autocomplete="off">
+              <div class="val"><span id="lj-circles-val">2</span> rings</div>
+              <label>Frame radius (outer circle, km):</label>
+              <input type="range" id="lj-scale" min="2" max="20" step="0.1" value="10.7" autocomplete="off">
+              <div class="val"><span id="lj-scale-val">10.7</span> km</div>
+              <button id="lj-autoFitBtn" class="step">1. Frame = city area</button>
+              <label>Ring radii (km, this city):</label>
+              <div class="crit" id="lj-ringBox"></div>
+              <div style="display:flex; gap:4px;"><button id="lj-ringEqualBtn">Equal width</button><button id="lj-ringPopBtn">Equal population</button></div>
+              <div class="sub"><label>From rules (both cities):</label>
+              <div class="crit">
+                <span>Outer circle: % of main PT stops</span><input type="number" id="lj-ruleOuter" min="50" max="100" step="1" value="95" autocomplete="off">
+                <span>Inner band: % of residents within it</span><input type="number" id="lj-ruleInner" min="10" max="95" step="1" value="75" autocomplete="off">
+              </div>
+                            <button id="lj-rulesBtn">Apply rules</button></div>
+            </div>
+            <div class="grp"><div class="grp-t">Sectors</div>
+              <label>Number of sectors:</label>
+              <input type="range" id="lj-sectors" min="3" max="24" step="1" value="9" autocomplete="off">
+              <div class="val"><span id="lj-sectors-val">9</span> divisions, <span id="lj-secWidth"></span></div>
+              <label>Rotation:</label>
+              <input type="range" id="lj-rotation" min="0" max="360" step="0.01" value="168.39" autocomplete="off">
+              <div class="val">Sector 1 starts at <span id="lj-rotation-val">168.39</span>°</div>
+              <label>Excluded arc (e.g. sea), from / to °:</label>
+              <div class="crit">
+                <span>From (equal values = none)</span><input type="number" id="lj-gapFrom" min="0" max="360" step="0.01" value="0" autocomplete="off">
+                <span>To</span><input type="number" id="lj-gapTo" min="0" max="360" step="0.01" value="0" autocomplete="off">
+              </div>
+            </div>
+            <div class="grp"><div class="grp-t">Segments</div>
+              <button id="lj-adjustGridBtn" class="onmap">Adjust Grid Segments</button>
+              <button id="lj-resetSegBtn">Reset Segments</button>
+            </div>
 
             <div class="sec">Routes</div>
-            <button id="lj-routeColorBtn">Routes: Black</button>
             <button id="lj-resetDestinationsBtn">Reset All (Origin + Routes)</button>
 
             <div class="sec">Sampling</div>
@@ -883,7 +916,7 @@
               <span>Built intensity &ge; % of city average</span><input type="number" autocomplete="off" id="lj-critFloor" min="0" max="500" step="5">
               <span>Within ring road &ge; %</span><input type="number" autocomplete="off" id="lj-critRing" min="0" max="100" step="5" title="0 = off">
             </div>
-            <button id="lj-ringBtn">Draw Ring Road</button>
+            <button id="lj-ringBtn" class="onmap">Draw Ring Road</button>
             <button id="lj-ringResetBtn">Reset Ring Road</button>
             <button id="lj-ringCopyBtn">Copy Ring Road as File</button>
             <label>Residential segments</label>
@@ -894,16 +927,16 @@
             <div class="val"><span class="sw" style="background:#1e8449"></span>residential&nbsp;&nbsp; <span class="sw" style="background:#4a90c2"></span>non-residential</div>
             <button id="lj-autoFrameBtn" class="step">2. Build Sampling Frame</button>
             <div class="val">The frame also updates by itself when you change the gates, the ring road or the grid.</div>
-            <button id="lj-autoOriginBtn" class="step">3. Pick Common Origin Segment</button>
+            <button id="lj-autoOriginBtn" class="step onmap">3. Pick Common Origin Segment</button>
             <button id="lj-autoFixBtn" class="step">Fix Origin &rarr; Next</button>
-            <button id="lj-autoDestBtn" class="step">4. Pick Destination Segments</button>
+            <button id="lj-autoDestBtn" class="step onmap">4. Pick Destination Segments</button>
             <button id="lj-autoFixDestBtn" class="step">Fix Destinations &rarr; Next</button>
             <button id="lj-autoRedrawBtn">Re-draw Random Points</button>
             <button id="lj-autoOutlineBtn">Picked Segments: On</button>
             <button id="lj-autoClearBtn">Clear O/D Pairs</button>
             <button id="lj-autoViewBtn">Show: Manual + Sampled</button>
             <button id="lj-autoCopyBtn" class="step">5. Copy Sampled OD (JSON)</button>
-            <div class="val" id="lj-autoInfo" style="white-space:pre-line;">Steps 1-2: fit the grid scale, set the gates, then Build Sampling Frame.</div>
+            <div class="val" id="lj-autoInfo" style="white-space:pre-line;">Steps 1-2: set the frame, set the gates, then Build Sampling Frame.</div>
 
             <div class="loading-note" id="lj-loadingStatus">Loading data...</div>
           </div>
@@ -942,9 +975,7 @@
       const map2 = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { attribution: '© Esri' });
       const map3 = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { attribution: '© OpenTopoMap' });
       const map4 = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', { attribution: '© Esri Topo' });
-      // Google basemap, same light style as PT_analysis_LJ_BCN_google.html
-      const map5 = L.gridLayer.googleMutant({ type: 'roadmap', styles: GOOGLE_LIGHT_STYLE });
-      const baseMaps = { 'Light': map1, 'Google': map5, 'Street': map2, 'OpenTopo': map3, 'World Topo': map4 };
+      const baseMaps = { 'Light': map1, 'Street': map2, 'OpenTopo': map3, 'World Topo': map4 };
       map1.addTo(map);
 
       // ---- Layer groups ----
@@ -1168,6 +1199,24 @@
 
       if (cfg.transit) {
         const t = cfg.transit;
+        // excludeLines: lines that are not part of the network are removed from the map and from all uses
+        // (zone rule, frame gates), together with the stops served only by them (no other line within 50 m)
+        if (t.excludeLines && t.excludeLines.length) {
+          const ld = safeGlobal(t.linesVar), sd = safeGlobal(t.stopsVar);
+          if (ld && sd) {
+            const ex = (f) => t.excludeLines.includes(String(f.properties.route));
+            const kx = 111320 * Math.cos(cfg.gridCenter.lat * Math.PI / 180), ky = 110574, segs = { ex: [], in: [] };
+            ld.features.forEach(f => { const g = f.geometry; if (!g) return;
+              (g.type === 'LineString' ? [g.coordinates] : g.coordinates).forEach(l => { for (let i = 1; i < l.length; i++) segs[ex(f) ? 'ex' : 'in'].push([l[i - 1], l[i]]); }); });
+            const near = (c, list) => list.some(([a, b]) => {
+              const ax = (a[0] - c[0]) * kx, ay = (a[1] - c[1]) * ky, dx = (b[0] - a[0]) * kx, dy = (b[1] - a[1]) * ky;
+              if (Math.min(ax, ax + dx) > 50 || Math.max(ax, ax + dx) < -50 || Math.min(ay, ay + dy) > 50 || Math.max(ay, ay + dy) < -50) return false;
+              const u = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+              return Math.hypot(ax + u * dx, ay + u * dy) <= 50; });
+            sd.features = sd.features.filter(f => !(f.geometry && f.geometry.type === 'Point' && near(f.geometry.coordinates, segs.ex) && !near(f.geometry.coordinates, segs.in)));
+            ld.features = ld.features.filter(f => !ex(f));
+          }
+        }
         const linesData = safeGlobal(t.linesVar);
         if (typeof linesData !== 'undefined') {
           L.geoJSON(linesData, {
@@ -1382,7 +1431,7 @@
       let countsKey = null;
       // Ring radii: equal fractions of the scale by default; ringFrac holds adjusted fractions (per city).
       // Fractions, so the rings keep their proportions when the scale changes.
-      let ringFrac = null;
+      let ringFrac = cfg.ringFrac || null; // default ring radii (fractions of the scale) from the city config
       function ringRadii() {
         const n = +el('circles').value, sc = +el('scale').value;
         const fr = ringFrac && ringFrac.length === n ? ringFrac : Array.from({ length: n }, (_, i) => (i + 1) / n);
@@ -1394,12 +1443,19 @@
         'non-residential': { color: '#2e6fa8', fillColor: '#4a90c2', fillOpacity: 0.3 }
       };
 
+      // Excluded arc of this city (sea), or null when both inputs are equal
+      function cityGap() {
+        const a = parseFloat(el('gapFrom').value), b = parseFloat(el('gapTo').value);
+        return isFinite(a) && isFinite(b) && mod360(a) !== mod360(b) ? [mod360(a), mod360(b)] : null;
+      }
+
       // Polygon of one grid segment; used by drawGrid() and the segment sampler.
       function segmentPoints(sector, ring) {
         const circles = +el('circles').value, sectors = +el('sectors').value;
         const scaleKm = +el('scale').value, rotation = +el('rotation').value;
         const rr = ringRadii(), r1 = ring === 0 ? 0 : rr[ring - 1] / 111, r2 = rr[ring] / 111;
-        const a1 = (360 / sectors) * sector + rotation, a2 = (360 / sectors) * (sector + 1) + rotation;
+        const gap = cityGap(), t1 = arcT(rotation, gap) + (360 / sectors) * sector;
+        const a1 = arcB(t1, gap), a2 = a1 + (mod360(arcB(t1 + 360 / sectors, gap) - a1) || 360); // clockwise; across the gap if it lies inside
         const at = (r, a) => ({
           lat: gridCenter.lat + r * Math.cos(a * Math.PI / 180),
           lng: gridCenter.lng + r / Math.cos(gridCenter.lat * Math.PI / 180) * Math.sin(a * Math.PI / 180)
@@ -1416,7 +1472,7 @@
         const circles = parseInt(el('circles').value);
         const sectors = parseInt(el('sectors').value);
         const scaleKm = parseFloat(el('scale').value);
-        const rotation = parseInt(el('rotation').value);
+        const rotation = parseFloat(el('rotation').value), gap = cityGap();
         let segId = 0;
 
         // Draw concentric circles
@@ -1429,7 +1485,7 @@
 
         // Draw sectors and segments
         for (let i = 0; i < sectors; i++) {
-          const angle = (360 / sectors) * i + rotation;
+          const angle = arcB(arcT(rotation, gap) + (360 / sectors) * i, gap);
           const rad = angle * Math.PI / 180;
           const dist = scaleKm / 111;
           const destLat = gridCenter.lat + dist * Math.cos(rad);
@@ -1530,6 +1586,11 @@
         el('sectors-val').textContent = el('sectors').value;
         el('scale-val').textContent = el('scale').value;
         el('rotation-val').textContent = el('rotation').value;
+        {
+          const n = +el('sectors').value, gs = gapSpan(cityGap()), w = gs / n, full = 360 / w, drop = full - n;
+          el('secWidth').textContent = `${w.toFixed(1)}° each` + (cityGap() && Math.abs(full - Math.round(full)) < 0.01
+            ? ` (= ${Math.round(full)} on the full circle, ${Math.round(drop)} over the excluded arc dropped)` : '');
+        }
       }
 
       // ---- Grid center control ----
@@ -1569,7 +1630,7 @@
         nightMode = !nightMode;
         const btn = el('modeToggle');
         if (nightMode) {
-          [map1, map2, map3, map4, map5].forEach(m => map.removeLayer(m));
+          [map1, map2, map3, map4].forEach(m => map.removeLayer(m));
           darkBg.addTo(map);
           darkBg.bringToBack();
           btn.textContent = 'Thematic Layers Only';
@@ -1589,7 +1650,7 @@
 
       el('mapOpacity').addEventListener('input', (e) => {
         const opacity = parseFloat(e.target.value);
-        [map1, map2, map3, map4, map5].forEach(m => m.setOpacity(opacity));
+        [map1, map2, map3, map4].forEach(m => m.setOpacity(opacity));
         el('opacity-val').textContent = Math.round(opacity * 100);
       });
 
@@ -1640,7 +1701,7 @@
       }
       function setMode(m) {
         // leave the current mode
-        if (mode === 'center') { el('setGridCenterBtn').textContent = 'Click Map to Set Center'; el('setGridCenterBtn').classList.remove('on'); }
+        if (mode === 'center') { el('setGridCenterBtn').textContent = 'Set Center'; el('setGridCenterBtn').classList.remove('on'); }
         if (mode === 'adjust') {
           adjustingGrid = false; map.removeLayer(segmentLayer);
           el('adjustGridBtn').textContent = 'Adjust Grid Segments'; el('adjustGridBtn').classList.remove('on');
@@ -1743,7 +1804,7 @@
       });
 
       // ---- Segment sampling (separate layer; manual origin/routes untouched) ----
-      const grid = () => ({ circles: +el('circles').value, sectors: +el('sectors').value, scaleKm: +el('scale').value, rotation: +el('rotation').value, rings: ringRadii() });
+      const grid = () => ({ circles: +el('circles').value, sectors: +el('sectors').value, scaleKm: +el('scale').value, rotation: +el('rotation').value, gap: cityGap(), rings: ringRadii() });
       const sampler = createSampler({
         map, ref: cfg.gridCenter,
         panes: { routes: id('sampled'), markers: id('markers') },
@@ -1818,7 +1879,7 @@
               (manualAdd.size + manualRemove.size ? `, ${manualAdd.size + manualRemove.size} corrected by hand)` : ')') : 'Frame not built yet.',
             `O: ${OD_SEGS.origin === null ? '-' : lab(OD_SEGS.origin)}`,
             `D: ${OD_SEGS.dests.map(lab).join(', ') || '-'}`,
-            msg || (!frameBuilt ? 'Steps 1-2: fit the grid scale, set the gates, then Build Sampling Frame.'
+            msg || (!frameBuilt ? 'Steps 1-2: set the frame, set the gates, then Build Sampling Frame.'
               : !OD_SEGS.fixed ? 'Step 3: click the common origin segment, drag the origin within it if needed, then Fix Origin.'
               : !OD_SEGS.destsFixed ? 'Step 4: click destination segments (again to remove), drag points to adjust, then Fix Destinations.'
               : 'Step 5: copy the O/D pairs. Press 4 to change the destinations.')
@@ -1827,6 +1888,8 @@
       };
 
       CITY_AUTO[p].writeCriteria();
+
+      ['gapFrom', 'gapTo'].forEach(k => el(k).addEventListener('change', () => { update(); refreshFrame(p, 'Excluded arc changed.', 'geometry', true); }));
 
       // ---- Ring radii: inputs per ring; the last ring ends at the scale ----
       function renderRings() {
@@ -1856,6 +1919,58 @@
         update(); renderRings();
         refreshFrame(p, msg, 'geometry', true);
       }
+      // ---- Whole-grid settings (one frame rebuild): Starting Grid, Study Settings, Zones from Rules ----
+      CITY_AUTO[p].applyGrid = (g) => {
+        if (OD_SEGS.picking) { OD_SEGS.picking = false; odRender(); }
+        if (g.center) { gridCenter = { lat: g.center.lat, lng: g.center.lng }; el('gridCenterDisplay').textContent = `${gridCenter.lat.toFixed(4)}°, ${gridCenter.lng.toFixed(4)}°`; }
+        ['sectors', 'circles', 'scale', 'rotation'].forEach(k => { if (g[k] !== undefined) { el(k).value = g[k]; el(k).dispatchEvent(new Event('input')); } });
+        if (g.gap !== undefined) { el('gapFrom').value = g.gap ? g.gap[0] : 0; el('gapTo').value = g.gap ? g.gap[1] : 0; }
+        if (g.ringFrac !== undefined) ringFrac = g.ringFrac;
+        update(); renderRings();
+      };
+      // settings used in the study = the values this page opens with
+      CITY_AUTO[p].studyGrid = () => ({ center: cfg.gridCenter, sectors: +el('sectors').defaultValue, circles: +el('circles').defaultValue,
+        scale: +el('scale').defaultValue, rotation: +el('rotation').defaultValue,
+        gap: [+el('gapFrom').defaultValue, +el('gapTo').defaultValue], ringFrac: cfg.ringFrac || null });
+      // Zone rules: outer circle = radius holding outerShare of the main PT stops; inner band = radius holding
+      // innerShare of the residents within the outer circle (100 m population grid, municipal border ignored). Distances from the hub.
+      CITY_AUTO[p].zonesFromRules = (outerShare, innerShare) => {
+        const sd = cfg.transit && safeGlobal(cfg.transit.stopsVar), keep = (cfg.transit && cfg.transit.stopsKeep) || (() => true);
+        if (!sd) return null;
+        const d = sd.features.filter(f => f.geometry && f.geometry.type === 'Point' && keep(f.properties || {}))
+          .map(f => map.distance(gridCenter, [f.geometry.coordinates[1], f.geometry.coordinates[0]]) / 1000).sort((a, b) => a - b);
+        if (!d.length) return null;
+        const outer = d[Math.max(0, Math.ceil(outerShare * d.length) - 1)];
+        const pd = sampler.popByDistance(true).filter(x => x[0] < outer), tot = pd.reduce((a, x) => a + x[1], 0);
+        let cum = 0, inner = null;
+        for (const [r, v] of pd) { cum += v; if (cum >= innerShare * tot) { inner = r; break; } }
+        return { outer, inner, nStops: d.length };
+      };
+      const gridDone = (msg) => {
+        if (Object.values(CITY_AUTO).some(c => c.frameBuilt())) refreshFrame(p, msg, 'reset'); else odRender(msg);
+      };
+      el('startGridBtn').addEventListener('click', () => {
+        CITY_EXTENT.v = 'border'; // starting grid: sampling frame on the city border
+        Object.values(CITY_AUTO).forEach(c => { c.applyGrid({ sectors: 12, circles: 3, rotation: 0, gap: null, ringFrac: null }); c.applyExtent(); c.renderRings(); });
+        gridDone('Starting grid: 12 sectors, 3 equal-width bands, no rotation, no excluded arc, sampling frame on the city border (both cities).');
+      });
+      el('studyGridBtn').addEventListener('click', () => {
+        CITY_EXTENT.v = 'circle';
+        Object.values(CITY_AUTO).forEach(c => { c.applyGrid(c.studyGrid()); c.applyExtent(); c.renderRings(); });
+        gridDone('Study settings restored (both cities).');
+      });
+      el('rulesBtn').addEventListener('click', () => {
+        const o = Math.min(Math.max(+el('ruleOuter').value || 95, 50), 100), i = Math.min(Math.max(+el('ruleInner').value || 75, 10), 95);
+        Object.keys(CITY_AUTO).forEach(c => { document.getElementById(`${c}-ruleOuter`).value = o; document.getElementById(`${c}-ruleInner`).value = i; });
+        const out = Object.values(CITY_AUTO).map(c => {
+          const r = c.zonesFromRules(o / 100, i / 100);
+          if (!r || r.inner === null) return `${c.name}: no data`;
+          const sc = Math.round(r.outer * 10) / 10;
+          c.applyGrid({ circles: 2, scale: sc, ringFrac: [Math.min(r.inner / sc, 0.98), 1] });
+          return `${c.name}: outer ${sc.toFixed(1)} km (${o}% of ${r.nStops} stops), inner ${r.inner.toFixed(1)} km (${i}% of residents within)`;
+        });
+        gridDone('Zones from rules. ' + out.join('; ') + '.');
+      });
       el('ringEqualBtn').addEventListener('click', () => setRings(null, 'Rings set to equal width.'));
       el('ringPopBtn').addEventListener('click', () => {
         // each ring holds the same share (1/n) of the base population (see CITY_EXTENT); the outer ring ends at the Scale
@@ -1868,7 +1983,7 @@
         // a share not reached inside the outer circle (city-border base, small Scale): split the rest evenly
         const short = fr.length < n - 1;
         while (fr.length < n - 1) { const last = fr.length ? fr[fr.length - 1] : 0; fr.push(last + (1 - last) / (n - fr.length)); }
-        setRings([...fr, 1], 'Rings set to equal population.' + (short ? ' The outer circle holds too few residents for equal shares; enlarge the Scale.' : ''));
+        setRings([...fr, 1], 'Rings set to equal population.' + (short ? ' The outer circle holds too few residents for equal shares; enlarge the outer circle.' : ''));
       });
       CITY_AUTO[p].applyExtent = () => {
         const circle = CITY_EXTENT.v === 'circle';
@@ -2060,15 +2175,17 @@
         linePopup: (p) => `<strong>${p.NOM_LINIA}</strong><br>${p.DESC_LINIA || ''}`,
         stopColor: '#2ecc71',
         stopBorder: '#27ae60',
-        stopPopup: (p) => `<strong>${p.NOM_ESTACIO}</strong><br>Lines: ${p.PICTO || 'N/A'}`
+        stopPopup: (p) => `<strong>${p.NOM_ESTACIO}</strong><br>Lines: ${p.PICTO || 'N/A'}`,
+        stopsKeep: (p) => !['FM', 'TM'].includes(p.PICTO) // main network for the zone rule: metro, without funicular and cable car
       },
       buildingsVar: 'bcnEubuccoData',
       buildingsFile: 'bcn-eubucco.js',
       boundaryVar: 'barcelonaBoundaryData',
       boundaryFile: 'barcelona_boundary_FIXED.js',
+      ringFrac: [6.20 / 9.1, 1], // = Set Zones from Rules (95% / 75%): outer circle 95% of metro stations (9.1 km); inner band 75% of residents within it (6.2 km), municipal border ignored
       ringVar: 'bcnRingRoad',
       trafficVar: 'bcnTrafficPeak',
-      trafficLabel: 'Traffic: Tue afternoon peak (20 Oct 2026, 15:45)'
+      trafficLabel: 'Traffic: typical peak congestion'
     });
 
     // ==================== LJUBLJANA ====================
@@ -2099,15 +2216,17 @@
         linePopup: (p) => `<strong>Line ${p.route}</strong><br>${p.headsign || ''}`,
         stopColor: '#3498db',
         stopBorder: '#2980b9',
-        stopPopup: (p) => `<strong>${p.name}</strong>${p.code ? '<br>Stop ' + p.code : ''}`
+        stopPopup: (p) => `<strong>${p.name}</strong>${p.code ? '<br>Stop ' + p.code : ''}`,
+        excludeLines: ['26'] // not a city line (ZD Polje - Mali Lipoglav): removed from the map, the zone rule and the frame
       },
       buildingsVar: 'ljEubuccoData',
       buildingsFile: 'lj-eubucco.js',
       boundaryVar: 'mejaLjData',
       boundaryFile: 'meja_lj_FIXED.js',
+      ringFrac: [6.02 / 10.7, 1], // = Set Zones from Rules (95% / 75%): outer circle 95% of LPP stops, line 26 removed (10.7 km); inner band 75% of residents within it (6.0 km), municipal border ignored
       ringVar: 'ljRingRoad',
       trafficVar: 'ljTrafficPeak',
-      trafficLabel: 'Traffic: Tue afternoon peak (20 Oct 2026, 15:31)'
+      trafficLabel: 'Traffic: typical peak congestion'
     });
 
     // Ljubljana legend panel joins the map's bottom-right controls (stacks with the traffic legend)
@@ -2122,6 +2241,14 @@
 
     // ==================== TAB SWITCHING ====================
     const maps = { bcn: bcnMap, lj: ljMap };
+    // open each map on the whole grid (outer circle), not zoomed in on the origin; the hidden tab is fitted when first shown
+    const fitted = {};
+    const fitGrid = (tab) => {
+      const a = CITY_AUTO[tab], h = a.export().hub;
+      maps[tab].fitBounds(L.latLng(h.lat, h.lng).toBounds(3.2 * a.grid().scaleKm * 1000));
+      fitted[tab] = true;
+    };
+    requestAnimationFrame(() => fitGrid('bcn'));
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.tab;
@@ -2134,6 +2261,7 @@
         // Leaflet needs to recompute size after being unhidden.
         requestAnimationFrame(() => {
           maps[tab].invalidateSize();
+          if (!fitted[tab]) fitGrid(tab);
           updateLegend(); // Update legend when switching tabs
         });
       });
